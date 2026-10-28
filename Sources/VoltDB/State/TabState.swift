@@ -14,6 +14,9 @@ struct EditorTab: Identifiable {
     var database: String
     var tableName: String?
     var result: QueryResult?
+    var retainedResults: [QueryResult] = []
+    var pinnedResultIds: Set<UUID> = []
+    var resultTitles: [UUID: String] = [:]
     var isLoading: Bool
     var stagedChanges: StagedChanges
     
@@ -210,9 +213,30 @@ class TabState {
             tabs[index].result = result
         }
     }
+
+    func beginQueryOutputs(for tabId: UUID) {
+        setLoading(for: tabId, loading: true)
+        guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        tabs[index].result = nil
+    }
+
+    func appendQueryOutput(for tabId: UUID, result: QueryResult, title: String, tableName: String?) {
+        guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        if let previous = tabs[index].result {
+            tabs[index].retainedResults.append(previous)
+        }
+        tabs[index].result = result
+        tabs[index].resultTitles[result.id] = title
+        tabs[index].tableName = tableName
+    }
     
     func setLoading(for tabId: UUID, loading: Bool) {
         if let index = tabs.firstIndex(where: { $0.id == tabId }) {
+            if loading && tabs[index].type == .query {
+                let pinnedIds = tabs[index].pinnedResultIds
+                tabs[index].retainedResults.removeAll { !pinnedIds.contains($0.id) }
+                tabs[index].resultTitles = tabs[index].resultTitles.filter { pinnedIds.contains($0.key) }
+            }
             tabs[index].isLoading = loading
         }
     }

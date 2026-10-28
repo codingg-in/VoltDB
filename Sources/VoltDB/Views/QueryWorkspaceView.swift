@@ -17,6 +17,7 @@ struct QueryWorkspaceView: View {
     @State private var isDraggingSplitter: Bool = false
     @State private var isShowingCommitReviewSheet: Bool = false
     @State private var pendingCommitSQL: String = ""
+    @State private var selectedPinnedResultId: UUID? = nil
     
     init(tab: EditorTab) {
         self.tab = tab
@@ -83,8 +84,8 @@ struct QueryWorkspaceView: View {
                             .fill(isDraggingSplitter ? AppTheme.accent : AppTheme.border.opacity(0.35))
                             .frame(height: isDraggingSplitter ? 2 : 1)
                     }
-                    .frame(height: 8)
-                    .contentShape(Rectangle())
+                    .frame(height: 1)
+                    .contentShape(Rectangle().inset(by: -3.5))
                     .gesture(
                         DragGesture(minimumDistance: 1, coordinateSpace: .global)
                             .onChanged { value in
@@ -110,6 +111,16 @@ struct QueryWorkspaceView: View {
                         }
                     }
                     
+                    outputTabs
+
+                    if let pinnedResult = tabState.activeTab?.retainedResults.first(where: { $0.id == selectedPinnedResultId }) {
+                        ResultsPanelView(
+                            result: pinnedResult,
+                            isLoading: false,
+                            isEditable: false
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
                     ResultsPanelView(
                         result: tabState.activeTab?.result ?? tab.result,
                         isLoading: tabState.activeTab?.isLoading ?? tab.isLoading,
@@ -127,6 +138,7 @@ struct QueryWorkspaceView: View {
                         tableName: tabState.activeTab?.tableName
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
             }
         }
@@ -211,6 +223,96 @@ struct QueryWorkspaceView: View {
             )
             .id(pendingCommitSQL + "_\(activeChanges?.count ?? 0)")
         }
+    }
+
+    private var outputTabs: some View {
+        let currentTab = tabState.activeTab ?? tab
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(Array(currentTab.retainedResults.enumerated()), id: \.element.id) { index, result in
+                    OutputResultTab(
+                        title: currentTab.resultTitles[result.id] ?? "Output \(index + 1)",
+                        isSelected: selectedPinnedResultId == result.id,
+                        isPinned: currentTab.pinnedResultIds.contains(result.id),
+                        onSelect: { selectOutput(result.id) },
+                        onClose: {
+                            guard !currentTab.pinnedResultIds.contains(result.id) else { return }
+                            if let tabIndex = tabState.tabs.firstIndex(where: { $0.id == currentTab.id }) {
+                                tabState.tabs[tabIndex].retainedResults.removeAll { $0.id == result.id }
+                                tabState.tabs[tabIndex].resultTitles.removeValue(forKey: result.id)
+                                tabState.tabs[tabIndex].pinnedResultIds.remove(result.id)
+                            }
+                            if selectedPinnedResultId == result.id {
+                                selectOutput(currentTab.result == nil ? currentTab.retainedResults.last(where: { $0.id != result.id })?.id : nil)
+                            }
+                        },
+                        onPin: {
+                            guard let tabIndex = tabState.tabs.firstIndex(where: { $0.id == currentTab.id }) else { return }
+                            if tabState.tabs[tabIndex].pinnedResultIds.contains(result.id) {
+                                tabState.tabs[tabIndex].pinnedResultIds.remove(result.id)
+                            } else {
+                                tabState.tabs[tabIndex].pinnedResultIds.insert(result.id)
+                            }
+                        },
+                        onCloseOthers: { closeOtherOutputs(keeping: result.id) },
+                        canCloseOthers: currentTab.retainedResults.contains { $0.id != result.id && !currentTab.pinnedResultIds.contains($0.id) } || (currentTab.result != nil && !currentTab.isLoading)
+                    )
+                }
+                if let result = currentTab.result {
+                    OutputResultTab(
+                        title: currentTab.resultTitles[result.id] ?? currentTab.tableName ?? "Output",
+                        isSelected: selectedPinnedResultId == nil,
+                        isPinned: false,
+                        onSelect: { selectOutput(nil) },
+                        onClose: {
+                            guard !currentTab.isLoading,
+                                  let tabIndex = tabState.tabs.firstIndex(where: { $0.id == currentTab.id }) else { return }
+                            tabState.tabs[tabIndex].result = nil
+                            selectOutput(currentTab.retainedResults.last?.id)
+                        },
+                        onPin: {
+                            guard !currentTab.isLoading,
+                                  let tabIndex = tabState.tabs.firstIndex(where: { $0.id == currentTab.id }) else { return }
+                            tabState.tabs[tabIndex].retainedResults.append(result)
+                            tabState.tabs[tabIndex].pinnedResultIds.insert(result.id)
+                            tabState.tabs[tabIndex].resultTitles[result.id] = currentTab.resultTitles[result.id] ?? currentTab.tableName ?? "Output"
+                            tabState.tabs[tabIndex].result = nil
+                            selectOutput(result.id)
+                        },
+                        canPin: !currentTab.isLoading,
+                        onCloseOthers: { closeOtherOutputs(keeping: nil) },
+                        canClose: !currentTab.isLoading,
+                        canCloseOthers: currentTab.retainedResults.contains { !currentTab.pinnedResultIds.contains($0.id) }
+                    )
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+        }
+        .frame(height: 32, alignment: .top)
+        .background(AppTheme.backgroundPrimary)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(AppTheme.border.opacity(0.45)).frame(height: 1)
+        }
+    }
+
+    private func closeOtherOutputs(keeping resultId: UUID?) {
+        guard let tabIndex = tabState.tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        let pinnedIds = tabState.tabs[tabIndex].pinnedResultIds
+        tabState.tabs[tabIndex].retainedResults.removeAll {
+            $0.id != resultId && !pinnedIds.contains($0.id)
+        }
+        let retainedIds = Set(tabState.tabs[tabIndex].retainedResults.map(\.id))
+        tabState.tabs[tabIndex].resultTitles = tabState.tabs[tabIndex].resultTitles.filter { retainedIds.contains($0.key) }
+        if resultId != nil && !tabState.tabs[tabIndex].isLoading {
+            tabState.tabs[tabIndex].result = nil
+        }
+        selectOutput(resultId)
+    }
+
+    private func selectOutput(_ id: UUID?) {
+        selectedPinnedResultId = id
+        tabState.selectedRowIndex = nil
     }
     
     private func findEditorTextView() -> NSTextView? {
@@ -303,94 +405,51 @@ struct QueryWorkspaceView: View {
     /// Bypasses the destructive query check — called after user confirms the alert.
     private func forceRunQuerySQL(_ sql: String) {
         let statements = SQLStatementExtractor.splitStatements(from: sql)
-        if statements.isEmpty { return }
-        guard let activeTab = tabState.activeTab, activeTab.type == .query else { return }
-        
+            .map { SQLStatementExtractor.cleanSQLStatement($0) }
+            .filter { !$0.isEmpty }
+        guard !statements.isEmpty,
+              let activeTab = tabState.activeTab, activeTab.type == .query else { return }
+
+        selectedPinnedResultId = nil
+        tabState.selectedRowIndex = nil
         let targetDB = currentDB
-        tabState.setLoading(for: activeTab.id, loading: true)
-        
+        tabState.beginQueryOutputs(for: activeTab.id)
+
         let task = Task { @MainActor in
             let startTime = Date()
-            var detectedTable: String? = nil
-            for stmt in statements.reversed() {
-                if let t = SQLStatementExtractor.extractTableName(from: stmt) {
-                    detectedTable = t
-                    break
-                }
-            }
-            do {
-                var lastResult: QueryResult? = nil
-                for stmt in statements {
-                    // Check for cancellation between statements
-                    if Task.isCancelled {
-                        let elapsed = Date().timeIntervalSince(startTime)
-                        let cancelledResult = QueryResult(
-                            columns: [],
-                            rows: [],
-                            affectedRows: 0,
-                            executionTime: elapsed,
-                            error: "Query cancelled by user.",
-                            queryType: .other
-                        )
-                        tabState.setResult(for: activeTab.id, result: cancelledResult)
-                        tabState.setLoading(for: activeTab.id, loading: false)
-                        tabState.clearRunningTask(for: activeTab.id)
-                        return
-                    }
-                    
-                    let clean = SQLStatementExtractor.cleanSQLStatement(stmt)
-                    if clean.isEmpty { continue }
-                    lastResult = try await appState.dbManager.executeQuery(clean, database: targetDB)
-                    if let err = lastResult?.error, !err.isEmpty {
-                        break
-                    }
-                }
-                
-                if Task.isCancelled {
-                    let elapsed = Date().timeIntervalSince(startTime)
-                    let cancelledResult = QueryResult(
-                        columns: [],
-                        rows: [],
-                        affectedRows: 0,
-                        executionTime: elapsed,
-                        error: "Query cancelled by user.",
-                        queryType: .other
-                    )
-                    tabState.setResult(for: activeTab.id, result: cancelledResult)
-                } else if let res = lastResult {
-                    tabState.setResult(for: activeTab.id, result: res)
-                    if let table = detectedTable {
-                        if let activeId = tabState.activeTabId,
-                           let idx = tabState.tabs.firstIndex(where: { $0.id == activeId }) {
-                            tabState.tabs[idx].tableName = table
-                        }
-                        if let cols = try? await appState.dbManager.getColumns(database: targetDB, table: table) {
-                            self.primaryKeyColumns = cols.filter { $0.isPrimaryKey }.map { $0.name }
-                        }
-                    }
-                    self.insertedRowIndices.removeAll()
-                }
+            var outputTitle = "Result 1"
+            var outputTable: String? = nil
+            defer {
                 tabState.setLoading(for: activeTab.id, loading: false)
                 tabState.clearRunningTask(for: activeTab.id)
-            } catch {
-                let elapsed = Date().timeIntervalSince(startTime)
-                let errorMsg: String
-                if Task.isCancelled {
-                    errorMsg = "Query cancelled by user."
-                } else {
-                    errorMsg = ErrorFormatter.format(error)
+            }
+            do {
+                for (index, statement) in statements.enumerated() {
+                    outputTable = SQLStatementExtractor.extractTableName(from: statement)
+                    outputTitle = outputTable ?? "Result \(index + 1)"
+                    try Task.checkCancellation()
+                    let result = try await appState.dbManager.executeQuery(statement, database: targetDB)
+                    tabState.appendQueryOutput(for: activeTab.id, result: result, title: outputTitle, tableName: outputTable)
+                    self.insertedRowIndices.removeAll()
+                    try Task.checkCancellation()
+                    if result.isError { break }
                 }
+                if let table = outputTable,
+                   let columns = try? await appState.dbManager.getColumns(database: targetDB, table: table) {
+                    self.primaryKeyColumns = columns.filter { $0.isPrimaryKey }.map { $0.name }
+                } else {
+                    self.primaryKeyColumns = []
+                }
+            } catch {
                 let errorResult = QueryResult(
                     columns: [],
                     rows: [],
                     affectedRows: 0,
-                    executionTime: elapsed,
-                    error: errorMsg,
+                    executionTime: Date().timeIntervalSince(startTime),
+                    error: Task.isCancelled ? "Query cancelled by user." : ErrorFormatter.format(error),
                     queryType: .other
                 )
-                tabState.setResult(for: activeTab.id, result: errorResult)
-                tabState.setLoading(for: activeTab.id, loading: false)
-                tabState.clearRunningTask(for: activeTab.id)
+                tabState.appendQueryOutput(for: activeTab.id, result: errorResult, title: outputTitle, tableName: outputTable)
             }
         }
         tabState.setRunningTask(for: activeTab.id, task: task)
@@ -399,6 +458,7 @@ struct QueryWorkspaceView: View {
     // MARK: - Grid Editing and Staging
     
     private func addNewRow() {
+        guard selectedPinnedResultId == nil else { return }
         guard let res = tabState.activeTab?.result ?? tab.result, res.hasRows || !res.columns.isEmpty else { return }
         
         let targetTable = tabState.activeTab?.tableName ?? SQLStatementExtractor.extractTableName(from: tabState.activeTab?.queryText ?? queryText) ?? "result_table"
@@ -649,3 +709,86 @@ struct QueryWorkspaceView: View {
     }
 }
 
+
+private struct OutputResultTab: View {
+    let title: String
+    let isSelected: Bool
+    let isPinned: Bool
+    let onSelect: () -> Void
+    var onClose: (() -> Void)? = nil
+    var onPin: (() -> Void)? = nil
+    var canPin: Bool = true
+    var onCloseOthers: (() -> Void)? = nil
+    var canClose: Bool = true
+    var canCloseOthers: Bool = false
+
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let onClose, !isPinned {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .medium))
+                        .frame(width: 20, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!canClose)
+                .help("Close output")
+                .accessibilityLabel("Close \(title)")
+            }
+
+            Button(action: onSelect) {
+                Text(title)
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                    .foregroundColor(isSelected ? AppTheme.textPrimary : AppTheme.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(minWidth: 32, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(height: 24)
+                    .contentShape(Rectangle())
+            }
+            .help(title)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+
+            if let onPin {
+                Button(action: onPin) {
+                    Image(systemName: isPinned ? "pin.fill" : "pin")
+                        .font(.system(size: 11))
+                        .foregroundColor(isPinned ? AppTheme.accentLight : AppTheme.textSecondary)
+                        .frame(width: 20, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!canPin)
+                .opacity(canPin ? 1 : 0.35)
+                .help(isPinned ? "Unpin output" : "Pin output")
+                .accessibilityLabel(isPinned ? "Unpin output" : "Pin output")
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(AppTheme.textSecondary)
+        .padding(.leading, isPinned || onClose == nil ? 10 : 3)
+        .padding(.trailing, 5)
+        .background {
+            RoundedRectangle(cornerRadius: 7)
+                .fill(isSelected ? AppTheme.accent.opacity(0.2) : (isHovered ? AppTheme.backgroundHover : Color.clear))
+        }
+        .onHover { isHovered = $0 }
+        .contextMenu {
+            if let onPin {
+                Button(isPinned ? "Unpin Result" : "Pin Result", action: onPin)
+                    .disabled(!canPin)
+            }
+            Divider()
+            if let onClose {
+                Button("Close", action: onClose)
+                    .disabled(isPinned || !canClose)
+            }
+            if let onCloseOthers {
+                Button("Close Others", action: onCloseOthers)
+                    .disabled(!canCloseOthers)
+            }
+        }
+    }
+}
