@@ -11,7 +11,7 @@ struct TableDataView: View {
     @State private var columns: [ColumnInfo] = []
     @State private var primaryKeyColumns: [String] = []
     @State private var currentPage = 0
-    @State private var pageSize = 100
+    @State private var pageSize = WorkspacePreferences.shared.data.defaultPageSize
     @State private var totalRows = 0
     @State private var filters: [FilterCondition] = []
     @State private var sortColumn: String? = nil
@@ -309,6 +309,8 @@ struct TableDataView: View {
                         Text("250").tag(250)
                         Text("500").tag(500)
                         Text("1000").tag(1000)
+                        Text("5000").tag(5000)
+                        Text("10000").tag(10000)
                     }
                     .pickerStyle(MenuPickerStyle())
                     .frame(width: 75)

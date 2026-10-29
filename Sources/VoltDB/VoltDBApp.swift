@@ -286,7 +286,7 @@ struct WindowRootView: View {
 @main
 struct VoltDBApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @State private var themeState = ThemeState()
+    @State private var themeState = ThemeState.shared
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
@@ -294,6 +294,7 @@ struct VoltDBApp: App {
         WindowGroup("VoltDB Connection Manager", id: "launcher") {
             ConnectionManagerView()
                 .environment(themeState)
+                .preferredColorScheme(themeState.resolvedColorScheme)
                 .onReceive(NotificationCenter.default.publisher(for: .openConnectionManager)) { _ in
                     openWindow(id: "launcher")
                 }
@@ -306,7 +307,6 @@ struct VoltDBApp: App {
                 Button("Connection Manager...") {
                     openWindow(id: "launcher")
                 }
-                .keyboardShortcut(",", modifiers: .command)
                 
                 Button("New Query Tab") {
                     if let keyWindow = NSApp.keyWindow,
@@ -490,6 +490,12 @@ struct VoltDBApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1200, height: 800)
+
+        Settings {
+            AppSettingsView()
+                .environment(themeState)
+                .preferredColorScheme(themeState.resolvedColorScheme)
+        }
     }
 }
 

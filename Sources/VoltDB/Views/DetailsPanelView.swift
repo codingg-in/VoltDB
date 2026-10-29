@@ -87,13 +87,13 @@ struct DetailsPanelView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(Color(hex: "#1e1e24"))
+            .background(AppTheme.backgroundPrimary)
             
             // Search Bar
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11))
-                    .foregroundColor(Color(hex: "#8e8e93"))
+                    .foregroundColor(AppTheme.textSecondary)
                 
                 TextField("Search fields...", text: $searchText)
                     .textFieldStyle(.plain)
@@ -113,31 +113,31 @@ struct DetailsPanelView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(Color(hex: "#2c2c34"))
+            .background(AppTheme.backgroundTertiary)
             .cornerRadius(6)
             .padding(.horizontal, 12)
             .padding(.top, 4)
             .padding(.bottom, 8)
-            .background(Color(hex: "#1e1e24"))
+            .background(AppTheme.backgroundPrimary)
             
             // Sub-header: Fields count
             HStack {
                 Text("Fields")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(Color(hex: "#a1a1aa"))
+                    .foregroundColor(AppTheme.textSecondary)
                 
                 Spacer()
                 
                 Text("\(filteredItems.count)")
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(Color(hex: "#a1a1aa"))
+                    .foregroundColor(AppTheme.textSecondary)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 4)
-            .background(Color(hex: "#18181e"))
+            .background(AppTheme.backgroundPrimary)
             
             Divider()
-                .background(Color(hex: "#2c2c36"))
+                .background(AppTheme.backgroundTertiary)
             
             // Content List
             if let _ = selectedRow, !fieldItems.isEmpty {
@@ -154,7 +154,7 @@ struct DetailsPanelView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(hex: "#18181e"))
+        .background(AppTheme.backgroundPrimary)
     }
     
     // MARK: - Field Row View
@@ -172,17 +172,17 @@ struct DetailsPanelView: View {
                 
                 Text(item.name)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(Color(hex: "#e4e4e7"))
+                    .foregroundColor(AppTheme.textPrimary)
                 
                 Spacer()
                 
                 // Type pill badge (e.g. number, date, string)
                 Text(item.typeLabel)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(Color(hex: "#a1a1aa"))
+                    .foregroundColor(AppTheme.textSecondary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(Color(hex: "#272730"))
+                    .background(AppTheme.backgroundTertiary)
                     .cornerRadius(8)
             }
             
@@ -205,7 +205,7 @@ struct DetailsPanelView: View {
                         Text("NULL")
                             .font(.system(size: 12, weight: .regular, design: .monospaced))
                             .italic()
-                            .foregroundColor(Color(hex: "#71717a"))
+                            .foregroundColor(AppTheme.textMuted)
                     } else if isJson, let pretty = prettifyJSON(item.value.description) {
                         ScrollView(.horizontal, showsIndicators: false) {
                             Text(pretty)
@@ -218,7 +218,7 @@ struct DetailsPanelView: View {
                     } else {
                         Text(item.value.description)
                             .font(.system(size: 12, weight: .regular, design: .monospaced))
-                            .foregroundColor(Color(hex: "#f4f4f5"))
+                            .foregroundColor(AppTheme.textPrimary)
                             .lineLimit(isJson ? nil : 4)
                             .textSelection(.enabled)
                     }
@@ -238,7 +238,7 @@ struct DetailsPanelView: View {
                     } label: {
                         Image(systemName: copiedFieldName == item.name ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 9))
-                            .foregroundColor(copiedFieldName == item.name ? Color(hex: "#22c55e") : Color(hex: "#71717a"))
+                            .foregroundColor(copiedFieldName == item.name ? Color(hex: "#22c55e") : AppTheme.textMuted)
                             .frame(width: 16, height: 16)
                             .contentShape(Rectangle())
                     }
@@ -248,11 +248,11 @@ struct DetailsPanelView: View {
                 .padding(.trailing, 8)
                 .padding(.bottom, isJson ? 6 : 0)
             }
-            .background(Color(hex: "#22222a"))
+            .background(AppTheme.backgroundPrimary)
             .cornerRadius(6)
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
-                    .stroke(Color(hex: "#2e2e38"), lineWidth: 1)
+                    .stroke(AppTheme.border, lineWidth: 1)
             )
         }
     }
@@ -264,13 +264,13 @@ struct DetailsPanelView: View {
             Spacer()
             Image(systemName: "list.bullet.rectangle")
                 .font(.system(size: 32))
-                .foregroundColor(Color(hex: "#52525b"))
+                .foregroundColor(AppTheme.textMuted)
             Text("No Row Selected")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(Color(hex: "#a1a1aa"))
+                .foregroundColor(AppTheme.textSecondary)
             Text("Select a row in the results table to view all its field details.")
                 .font(.system(size: 11))
-                .foregroundColor(Color(hex: "#71717a"))
+                .foregroundColor(AppTheme.textMuted)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
             Spacer()

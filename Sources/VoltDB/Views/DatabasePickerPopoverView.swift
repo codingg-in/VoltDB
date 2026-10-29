@@ -125,7 +125,7 @@ struct DatabasePickerPopoverView: View {
             .frame(maxHeight: 240)
         }
         .frame(width: 220)
-        .background(Color(hex: "#181825"))
+        .background(AppTheme.editorBackground)
     }
     
     private func selectDatabase(_ name: String) {

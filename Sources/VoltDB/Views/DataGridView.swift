@@ -2,6 +2,9 @@ import SwiftUI
 import AppKit
 
 struct DataGridView: NSViewRepresentable {
+    @Environment(ThemeState.self) private var themeState
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var preferences = WorkspacePreferences.shared
     var columns: [QueryResult.ColumnHeader]
     var rows: [[QueryResult.CellValue]]
     var isEditable: Bool = false
@@ -25,8 +28,8 @@ struct DataGridView: NSViewRepresentable {
         let tableView = EditableDataGridView()
         tableView.delegate = context.coordinator
         tableView.dataSource = context.coordinator
-        tableView.rowHeight = 24
-        tableView.usesAlternatingRowBackgroundColors = true
+        tableView.rowHeight = max(CGFloat(preferences.data.rowHeight), ceil(AppTheme.outputNSFont.ascender - AppTheme.outputNSFont.descender) + 8)
+        tableView.usesAlternatingRowBackgroundColors = false
         tableView.gridStyleMask = [.solidVerticalGridLineMask, .solidHorizontalGridLineMask]
         tableView.allowsMultipleSelection = true
         tableView.allowsColumnSelection = true
@@ -86,14 +89,43 @@ struct DataGridView: NSViewRepresentable {
         context.coordinator.lastInsertedCount = insertedRowIndices.count
         
         updateColumns(tableView, coordinator: context.coordinator)
-        
+        applyTheme(to: tableView, in: scrollView)
         return scrollView
     }
     
+    private func applyTheme(to tableView: NSTableView, in scrollView: NSScrollView) {
+        let settings = preferences.data
+        tableView.rowHeight = max(CGFloat(settings.rowHeight), ceil(AppTheme.outputNSFont.ascender - AppTheme.outputNSFont.descender) + 8)
+        tableView.gridStyleMask = settings.showGridLines ? [.solidVerticalGridLineMask, .solidHorizontalGridLineMask] : []
+        tableView.tableColumns.first?.isHidden = !settings.showRowNumbers
+        let background = NSColor(AppTheme.backgroundPrimary)
+        tableView.backgroundColor = background
+        tableView.gridColor = NSColor(AppTheme.border).withAlphaComponent(0.45)
+        scrollView.backgroundColor = background
+        scrollView.contentView.backgroundColor = background
+        scrollView.drawsBackground = true
+        if !(tableView.cornerView is GridHeaderCornerView) {
+            tableView.cornerView = GridHeaderCornerView()
+        }
+        tableView.cornerView?.needsDisplay = true
+        tableView.needsDisplay = true
+        tableView.headerView?.needsDisplay = true
+        tableView.enumerateAvailableRowViews { rowView, _ in
+            rowView.needsDisplay = true
+        }
+    }
+
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let tableView = scrollView.documentView as? NSTableView else { return }
         
+        _ = themeState.themeMode
+        _ = colorScheme
         let coordinator = context.coordinator
+        let displayChanged = coordinator.lastDataPreferences != preferences.data
+        coordinator.lastDataPreferences = preferences.data
+        let font = ThemeState.font(family: themeState.outputFontFamily, size: themeState.outputFontSize)
+        let fontChanged = coordinator.lastOutputFont != font
+        coordinator.lastOutputFont = font
         coordinator.parent = self
         coordinator.tableView = tableView
         if tableView.delegate !== coordinator { tableView.delegate = coordinator }
@@ -119,7 +151,39 @@ struct DataGridView: NSViewRepresentable {
             
             updateColumns(tableView, coordinator: coordinator)
             tableView.reloadData()
+        } else if displayChanged {
+            tableView.reloadData()
+            coordinator.updateVisibleCellSelections()
         }
+        if fontChanged {
+            tableView.rowHeight = max(24, ceil(font.ascender - font.descender) + 8)
+            if let header = tableView.headerView {
+                header.frame.size.height = max(24, ceil(font.ascender - font.descender) + 10)
+                header.needsDisplay = true
+            }
+            if let numberColumn = tableView.tableColumns.first {
+                let digits = String(max(99, rows.count)) as NSString
+                let width = max(28, ceil(digits.size(withAttributes: [.font: font]).width) + 14)
+                numberColumn.maxWidth = max(numberColumn.maxWidth, width)
+                numberColumn.minWidth = width
+                numberColumn.width = width
+                numberColumn.maxWidth = width
+            }
+            tableView.enumerateAvailableRowViews { _, row in
+                for column in 0..<tableView.numberOfColumns {
+                    guard let cell = tableView.view(atColumn: column, row: row, makeIfNecessary: false) as? NSTableCellView,
+                          let textField = cell.textField else { continue }
+                    if column == 0 {
+                        textField.font = font
+                    } else if row < coordinator.sortedRows.count, column - 1 < coordinator.sortedRows[row].count {
+                        let value = coordinator.sortedRows[row][column - 1]
+                        textField.font = value.isNull ? AppTheme.outputItalicNSFont : (value.description.uppercased() == "DEFAULT" ? AppTheme.outputBoldNSFont : font)
+                    }
+                    textField.currentEditor()?.font = textField.font
+                }
+            }
+        }
+        applyTheme(to: tableView, in: scrollView)
     }
     
     static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
@@ -214,6 +278,8 @@ struct DataGridView: NSViewRepresentable {
     
     class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
         var parent: DataGridView
+        var lastOutputFont: NSFont?
+        var lastDataPreferences: DataPreferences?
         var sortedRows: [[QueryResult.CellValue]] = []
         weak var tableView: NSTableView?
         var lastResultId: UUID? = nil
@@ -326,17 +392,17 @@ struct DataGridView: NSViewRepresentable {
             
             let rawStr = cellValue.description
             if cellValue.isNull {
-                textField?.stringValue = "NULL"
-                textField?.textColor = NSColor(red: 0.55, green: 0.55, blue: 0.6, alpha: 1.0)
-                textField?.font = NSFontManager.shared.convert(.systemFont(ofSize: 12), toHaveTrait: .italicFontMask)
+                textField?.stringValue = WorkspacePreferences.shared.data.nullDisplay
+                textField?.textColor = .secondaryLabelColor
+                textField?.font = AppTheme.outputItalicNSFont
             } else if rawStr.uppercased() == "DEFAULT" {
                 textField?.stringValue = "DEFAULT"
                 textField?.textColor = NSColor(red: 0.15, green: 0.65, blue: 1.0, alpha: 1.0)
-                textField?.font = .monospacedSystemFont(ofSize: 12, weight: .semibold)
+                textField?.font = AppTheme.outputBoldNSFont
             } else {
                 textField?.stringValue = rawStr
                 textField?.textColor = .labelColor
-                textField?.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+                textField?.font = AppTheme.outputNSFont
             }
             
             textField?.tag = (row << 16) | colIndex
@@ -687,8 +753,13 @@ struct DataGridView: NSViewRepresentable {
                 }
             }
             
-            // Case 3: Row Selection Mode (or fallback) -> Default to JSON
-            copyRowsJSON()
+            // Row selections use the configured format; cell and column copies retain their behavior.
+            switch WorkspacePreferences.shared.data.rowCopyFormat {
+            case .json: copyRowsJSON()
+            case .csv: copyRowCSV()
+            case .tsv: copyRowsTSV()
+            case .sql: copyRowInsert()
+            }
         }
         
         private func copyRowsTSV() {
@@ -907,7 +978,7 @@ final class RowNumberCellView: NSTableCellView {
         tf.isEditable = false
         tf.isSelectable = false
         tf.alignment = .right
-        tf.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        tf.font = AppTheme.outputNSFont
         tf.textColor = .secondaryLabelColor
         tf.translatesAutoresizingMaskIntoConstraints = false
         addSubview(tf)
@@ -926,8 +997,9 @@ final class RowNumberCellView: NSTableCellView {
     
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        guard WorkspacePreferences.shared.data.showGridLines else { return }
         // Subtle vertical separator line between row numbers and data
-        NSColor.separatorColor.withAlphaComponent(0.35).setStroke()
+        NSColor(AppTheme.border).withAlphaComponent(0.45).setStroke()
         let path = NSBezierPath()
         path.move(to: NSPoint(x: bounds.maxX - 0.5, y: bounds.minY))
         path.line(to: NSPoint(x: bounds.maxX - 0.5, y: bounds.maxY))
@@ -971,7 +1043,9 @@ final class CustomHighlightRowView: NSTableRowView {
             NSColor(red: 0.12, green: 0.26, blue: 0.14, alpha: 0.9).setFill()
             bounds.fill()
         } else {
-            super.drawBackground(in: dirtyRect)
+            let row = (superview as? NSTableView)?.row(for: self) ?? 0
+            NSColor(!WorkspacePreferences.shared.data.showAlternateRows || row.isMultiple(of: 2) ? AppTheme.backgroundPrimary : AppTheme.backgroundSecondary).setFill()
+            dirtyRect.fill()
         }
     }
 }
@@ -1043,9 +1117,34 @@ final class CustomHighlightCellView: NSTableCellView {
 
 final class EditableTableHeaderView: NSTableHeaderView {
     override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        
+        NSColor(AppTheme.backgroundTertiary).setFill()
+        dirtyRect.fill()
         guard let tableView = tableView else { return }
+        for (index, column) in tableView.tableColumns.enumerated() {
+            let rect = headerRect(ofColumn: index)
+            guard rect.intersects(dirtyRect) else { continue }
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            paragraph.alignment = column.headerCell.alignment
+            let isSorted = tableView.sortDescriptors.first?.key != nil && tableView.sortDescriptors.first?.key == column.sortDescriptorPrototype?.key
+            let headerFont = AppTheme.outputBoldNSFont
+            let textHeight = ceil(headerFont.ascender - headerFont.descender) + 2
+            let titleRect = NSRect(x: rect.minX + 8, y: rect.midY - textHeight / 2, width: max(0, rect.width - (isSorted ? 26 : 16)), height: textHeight)
+            (column.title as NSString).draw(in: titleRect, withAttributes: [
+                .font: headerFont,
+                .foregroundColor: NSColor(AppTheme.textPrimary),
+                .paragraphStyle: paragraph
+            ])
+            if isSorted, let sort = tableView.sortDescriptors.first {
+                column.headerCell.drawSortIndicator(withFrame: column.headerCell.sortIndicatorRect(forBounds: rect), in: self, ascending: sort.ascending, priority: 0)
+            }
+            if WorkspacePreferences.shared.data.showGridLines {
+                NSColor(AppTheme.border).withAlphaComponent(0.6).setFill()
+                NSRect(x: rect.maxX - 1, y: rect.minY + 5, width: 1, height: max(0, rect.height - 10)).fill()
+            }
+        }
+        NSColor(AppTheme.border).withAlphaComponent(0.6).setFill()
+        NSRect(x: bounds.minX, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
         let selectedCols = tableView.selectedColumnIndexes
         guard !selectedCols.isEmpty else { return }
         
@@ -1238,6 +1337,20 @@ final class EditableTableHeaderView: NSTableHeaderView {
 // MARK: - Editable Data Grid View
 
 final class EditableDataGridView: NSTableView {
+    override func drawBackground(inClipRect clipRect: NSRect) {
+        NSColor(AppTheme.backgroundPrimary).setFill()
+        clipRect.fill()
+        guard WorkspacePreferences.shared.data.showAlternateRows else { return }
+        let stride = rowHeight + intercellSpacing.height
+        guard stride > 0 else { return }
+        let first = max(0, Int(floor(clipRect.minY / stride)))
+        let last = max(first, Int(ceil(clipRect.maxY / stride)))
+        NSColor(AppTheme.backgroundSecondary).setFill()
+        for row in first...last where !row.isMultiple(of: 2) {
+            NSRect(x: clipRect.minX, y: CGFloat(row) * stride, width: clipRect.width, height: stride).intersection(clipRect).fill()
+        }
+    }
+
     var onBlankAreaClicked: (() -> Void)?
     
     var coordinator: DataGridView.Coordinator? {
@@ -1679,5 +1792,12 @@ final class EditableDataGridView: NSTableView {
                 coord.updateVisibleCellSelections()
             }
         }
+    }
+}
+
+private final class GridHeaderCornerView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(AppTheme.backgroundTertiary).setFill()
+        dirtyRect.fill()
     }
 }

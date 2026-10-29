@@ -149,7 +149,7 @@ struct ConnectionsPopoverView: View {
             .background(AppTheme.backgroundSecondary)
         }
         .frame(width: 330)
-        .background(Color(hex: "#181825"))
+        .background(AppTheme.editorBackground)
     }
     
     @ViewBuilder

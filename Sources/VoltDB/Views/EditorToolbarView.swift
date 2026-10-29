@@ -195,7 +195,7 @@ struct EditorToolbarView: View {
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity)
         .frame(height: 30)
-        .background(Color(hex: "#181825"))
+        .background(AppTheme.editorBackground)
         .overlay(
             Rectangle()
                 .fill(AppTheme.border.opacity(0.15))

@@ -21,7 +21,9 @@ struct SyntaxColorScheme {
 
 struct SyntaxColors {
     static func colors(for appearance: NSAppearance?) -> SyntaxColorScheme {
-        let isDark = appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let mode = ThemeState.shared.effectivePaletteMode
+        let isDark = mode == .bluish || mode == .dark || (mode == .system && appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        let isBluish = mode == .bluish
         
         if isDark {
             return SyntaxColorScheme(
@@ -35,11 +37,11 @@ struct SyntaxColors {
                 column: NSColor(hex: "#8be9fd") ?? .cyan,           // Soft cyan / sky blue (column names)
                 operator_: NSColor(hex: "#f8f8f2") ?? .white,       // Off-white
                 identifier: NSColor(hex: "#f8f8f2") ?? .white,      // Off-white
-                background: NSColor(hex: "#181825") ?? .windowBackgroundColor,
+                background: NSColor(hex: isBluish ? "#181825" : "#181818") ?? .windowBackgroundColor,
                 text: NSColor(hex: "#f8f8f2") ?? .textColor,        // Off-white
                 lineNumber: NSColor(hex: "#6272a4") ?? .gray,
-                currentLine: NSColor(hex: "#282a36") ?? .darkGray,
-                selection: NSColor(hex: "#44475a") ?? .selectedTextBackgroundColor,
+                currentLine: NSColor(hex: isBluish ? "#282a36" : "#252525") ?? .darkGray,
+                selection: NSColor(hex: "#264f78") ?? .selectedTextBackgroundColor,
                 cursor: NSColor(hex: "#f8f8f2") ?? .textInsertionPointColor
             )
         } else {
@@ -58,7 +60,7 @@ struct SyntaxColors {
                 text: NSColor(hex: "#212529") ?? .textColor,
                 lineNumber: NSColor(hex: "#adb5bd") ?? .gray,
                 currentLine: NSColor(hex: "#f8f9fa") ?? .lightGray,
-                selection: NSColor(hex: "#cfe2ff") ?? .selectedTextBackgroundColor,
+                selection: NSColor(hex: "#add6ff") ?? .selectedTextBackgroundColor,
                 cursor: NSColor(hex: "#212529") ?? .textInsertionPointColor
             )
         }

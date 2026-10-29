@@ -1,24 +1,30 @@
 import SwiftUI
 
 enum AppTheme {
-    // Backgrounds
-    static let backgroundPrimary = Color(hex: "#1e1e2e")
-    static let backgroundSecondary = Color(hex: "#252535")
-    static let backgroundTertiary = Color(hex: "#2a2a3c")
-    static let backgroundHover = Color(hex: "#32324a")
-    
-    // Accents
+    private static func color(light: String, dark: String, bluish: String) -> Color {
+        let mode = ThemeState.shared.effectivePaletteMode
+        switch mode {
+        case .light: return Color(hex: light)
+        case .dark: return Color(hex: dark)
+        case .bluish: return Color(hex: bluish)
+        case .system, .custom: return Color(hex: ThemeState.shared.systemIsDark ? dark : light)
+        }
+    }
+
+    static var backgroundPrimary: Color { color(light: "#ffffff", dark: "#1c1c1c", bluish: "#1e1e2e") }
+    static var backgroundSecondary: Color { color(light: "#f3f3f3", dark: "#222222", bluish: "#252535") }
+    static var backgroundTertiary: Color { color(light: "#e9e9e9", dark: "#292929", bluish: "#2a2a3c") }
+    static var backgroundHover: Color { color(light: "#dedede", dark: "#333333", bluish: "#32324a") }
+    static var editorBackground: Color { color(light: "#ffffff", dark: "#181818", bluish: "#181825") }
+
     static let accent = Color(hex: "#3b82f6")
     static let accentLight = Color(hex: "#60a5fa")
-    
-    // Text
-    static let textPrimary = Color(hex: "#e2e2e2")
-    static let textSecondary = Color(hex: "#9ca3af")
-    static let textMuted = Color(hex: "#6b7280")
-    
-    // Border
-    static let border = Color(hex: "#3f3f5a")
-    
+
+    static var textPrimary: Color { color(light: "#202020", dark: "#e2e2e2", bluish: "#e2e2e2") }
+    static var textSecondary: Color { color(light: "#595959", dark: "#9ca3af", bluish: "#9ca3af") }
+    static var textMuted: Color { color(light: "#737373", dark: "#858585", bluish: "#6b7280") }
+    static var border: Color { color(light: "#d3d3d3", dark: "#3b3b3b", bluish: "#3f3f5a") }
+
     // Status Colors
     static let success = Color(hex: "#22c55e")
     static let error = Color(hex: "#ef4444")
@@ -40,8 +46,15 @@ enum AppTheme {
     }
     
     // Fonts
-    static let editorFont = Font.system(.body, design: .monospaced)
-    static let editorNSFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    static var editorFont: Font { Font(editorNSFont) }
+    static var editorNSFont: NSFont {
+        ThemeState.font(family: ThemeState.shared.editorFontFamily, size: ThemeState.shared.editorFontSize)
+    }
+    static var outputNSFont: NSFont {
+        ThemeState.font(family: ThemeState.shared.outputFontFamily, size: ThemeState.shared.outputFontSize)
+    }
+    static var outputBoldNSFont: NSFont { NSFontManager.shared.convert(outputNSFont, toHaveTrait: .boldFontMask) }
+    static var outputItalicNSFont: NSFont { NSFontManager.shared.convert(outputNSFont, toHaveTrait: .italicFontMask) }
     
     // Dimensions
     static let sidebarMinWidth: CGFloat = 200
