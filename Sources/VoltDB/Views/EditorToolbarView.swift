@@ -4,6 +4,8 @@ struct EditorToolbarView: View {
     let currentDatabase: String
     let queryText: String
     let isLoading: Bool
+    @FocusedValue(\.exportTables) private var exportTables
+    var onExport: (() -> Void)? = nil
     var onClear: (() -> Void)? = nil
     var onExplain: ((String) -> Void)? = nil
     
@@ -11,12 +13,14 @@ struct EditorToolbarView: View {
         currentDatabase: String,
         queryText: String,
         isLoading: Bool,
+        onExport: (() -> Void)? = nil,
         onClear: (() -> Void)? = nil,
         onExplain: ((String) -> Void)? = nil
     ) {
         self.currentDatabase = currentDatabase
         self.queryText = queryText
         self.isLoading = isLoading
+        self.onExport = onExport
         self.onClear = onClear
         self.onExplain = onExplain
     }
@@ -44,6 +48,19 @@ struct EditorToolbarView: View {
             
             // Right Side Action Buttons: Trash -> Formatter -> Star -> Divider -> Explain -> Execute
             HStack(spacing: 6) {
+                Menu {
+                    Button("Export…") { exportTables?() }
+                        .disabled(exportTables == nil || isLoading)
+                    Button("Export Results…") { onExport?() }
+                        .disabled(onExport == nil || isLoading)
+                } label: {
+                    Label("Actions", systemImage: "ellipsis.circle")
+                        .font(.system(size: 11))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Actions")
+
                 // 1. Trash / Clear Query Editor
                 Button {
                     onClear?()

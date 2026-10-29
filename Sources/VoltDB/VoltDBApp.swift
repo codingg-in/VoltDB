@@ -303,6 +303,8 @@ struct VoltDBApp: App {
         .windowResizability(.contentSize)
         .defaultSize(width: 840, height: 580)
         .commands {
+            CommandGroup(replacing: .saveItem) { }
+
             CommandGroup(replacing: .newItem) {
                 Button("Connection Manager...") {
                     openWindow(id: "launcher")
@@ -315,8 +317,14 @@ struct VoltDBApp: App {
                     }
                 }
                 .keyboardShortcut("t", modifiers: .command)
+
+                Divider()
+
+                ResultExportMenuItems()
+
+                Divider()
                 
-                Button("Close Tab") {
+                Button("✕  Close") {
                     if let keyWindow = NSApp.keyWindow ?? NSApp.mainWindow {
                         let isLauncher = keyWindow.title == "VoltDB Connection Manager" ||
                                          keyWindow.title == "VoltDB" ||
@@ -329,20 +337,6 @@ struct VoltDBApp: App {
                     }
                 }
                 .keyboardShortcut("w", modifiers: .command)
-                
-                Button("Close Window") {
-                    if let keyWindow = NSApp.keyWindow {
-                        keyWindow.performClose(nil)
-                    }
-                }
-                .keyboardShortcut("w", modifiers: [.command, .shift])
-                
-                Divider()
-                
-                Button("New Window") {
-                    openWindow(id: "launcher")
-                }
-                .keyboardShortcut("n", modifiers: [.command, .shift])
             }
 
             CommandMenu("Query") {
@@ -490,11 +484,17 @@ struct VoltDBApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1200, height: 800)
+        .commands {
+            CommandGroup(replacing: .saveItem) { }
+        }
 
         Settings {
             AppSettingsView()
                 .environment(themeState)
                 .preferredColorScheme(themeState.resolvedColorScheme)
+        }
+        .commands {
+            CommandGroup(replacing: .saveItem) { }
         }
     }
 }

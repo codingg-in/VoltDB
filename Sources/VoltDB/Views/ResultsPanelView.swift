@@ -9,11 +9,13 @@ struct ResultsPanelView: View {
     var onCellEdit: ((Int, Int, QueryResult.CellValue) -> Void)? = nil
     var onRowSelect: ((Int?) -> Void)? = nil
     var tableName: String? = nil
-    
+
+    @State private var showingExport = false
+
     var body: some View {
         ZStack {
             AppTheme.backgroundPrimary.edgesIgnoringSafeArea(.all)
-            
+
             if isLoading {
                 VStack(spacing: 12) {
                     HStack(spacing: 12) {
@@ -22,7 +24,7 @@ struct ResultsPanelView: View {
                         Text("Executing query...")
                             .foregroundColor(AppTheme.textSecondary)
                     }
-                    
+
                     Button {
                         NotificationCenter.default.post(name: .stopQuery, object: nil)
                     } label: {
@@ -54,7 +56,7 @@ struct ResultsPanelView: View {
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
                             .textSelection(.enabled)
-                        
+
                         Button {
                             NotificationCenter.default.post(name: .runQuery, object: nil)
                         } label: {
@@ -90,7 +92,7 @@ struct ResultsPanelView: View {
                             .background(AppTheme.error.opacity(0.15))
                             .overlay(Rectangle().frame(height: 1).foregroundColor(AppTheme.error.opacity(0.3)), alignment: .bottom)
                         }
-                        
+
                         DataGridView(
                             columns: result.columns,
                             rows: result.rows,
@@ -100,7 +102,8 @@ struct ResultsPanelView: View {
                             onCellEdit: onCellEdit,
                             onRowSelect: onRowSelect,
                             tableName: tableName,
-                            resultId: result.id
+                            resultId: result.id,
+                            onExport: { showingExport = true }
                         )
                     }
                 } else if result.queryType == .select {
@@ -130,6 +133,11 @@ struct ResultsPanelView: View {
             } else {
                 Text("Run a query to see results")
                     .foregroundColor(AppTheme.textMuted)
+            }
+        }
+        .sheet(isPresented: $showingExport) {
+            if let result {
+                ResultExportView(result: result, tableName: tableName)
             }
         }
     }

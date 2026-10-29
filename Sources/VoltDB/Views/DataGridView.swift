@@ -14,6 +14,7 @@ struct DataGridView: NSViewRepresentable {
     var onRowSelect: ((Int?) -> Void)? = nil
     var tableName: String? = nil
     var resultId: UUID? = nil
+    var onExport: (() -> Void)? = nil
     
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -76,6 +77,11 @@ struct DataGridView: NSViewRepresentable {
 
         menu.addItem(NSMenuItem(title: "Copy All as INSERT", action: #selector(Coordinator.copyAllInsert), keyEquivalent: ""))
         
+        if onExport != nil {
+            menu.addItem(.separator())
+            menu.addItem(NSMenuItem(title: "Export Results…", action: #selector(Coordinator.exportResults), keyEquivalent: ""))
+        }
+
         for item in menu.items {
             item.target = context.coordinator
         }
@@ -920,6 +926,10 @@ struct DataGridView: NSViewRepresentable {
             pb.setString(sql, forType: .string)
         }
         
+        @objc func exportResults() {
+            parent.onExport?()
+        }
+
         @objc func copyAllCSV() {
             guard !sortedRows.isEmpty else { return }
             let cols = parent.columns.map { $0.name }

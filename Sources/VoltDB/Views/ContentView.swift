@@ -7,6 +7,7 @@ struct ContentView: View {
     @Environment(ThemeState.self) private var themeState
     @Environment(\.openWindow) private var openWindow
     
+    @State private var showingTableExport = false
     @State private var sidebarWidth: CGFloat = 240
     @State private var isDraggingDivider: Bool = false
     @State private var rightPanelWidth: CGFloat = 300
@@ -21,6 +22,11 @@ struct ContentView: View {
     
     init() {}
     
+    private var tableExportAction: (() -> Void)? {
+        guard appState.connectionStatus == .connected else { return nil }
+        return { showingTableExport = true }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // Unified Full-Width Top Bar
@@ -227,6 +233,10 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .ignoresSafeArea()
+        .focusedSceneValue(\.exportTables, tableExportAction)
+        .sheet(isPresented: $showingTableExport) {
+            TableExportView()
+        }
         .background(AppTheme.backgroundPrimary)
         .overlay {
             if showCommandPalette {

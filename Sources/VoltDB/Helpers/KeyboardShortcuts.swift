@@ -11,6 +11,14 @@ class KeyboardShortcutManager {
             // Must have command key pressed
             if event.modifierFlags.contains(.command) {
                 if let characters = event.charactersIgnoringModifiers?.lowercased() {
+                    // Cmd+Shift+W -> Close window without a File menu item.
+                    let closeWindowModifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+                    if characters == "w" && closeWindowModifiers == [.command, .shift] {
+                        if let keyWindow = NSApp.keyWindow {
+                            keyWindow.performClose(nil)
+                            return nil
+                        }
+                    }
                     
                     // Cmd+W -> Close active tab in workspace (NEVER close workspace window)
                     if characters == "w" && !event.modifierFlags.contains(.shift) {

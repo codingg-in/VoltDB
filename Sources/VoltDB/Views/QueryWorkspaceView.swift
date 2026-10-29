@@ -18,6 +18,8 @@ struct QueryWorkspaceView: View {
     @State private var isShowingCommitReviewSheet: Bool = false
     @State private var pendingCommitSQL: String = ""
     @State private var selectedPinnedResultId: UUID? = nil
+    @State private var exportResult: QueryResult?
+    @State private var exportTableName: String?
     
     init(tab: EditorTab) {
         self.tab = tab
@@ -42,6 +44,7 @@ struct QueryWorkspaceView: View {
                 currentDatabase: currentDB,
                 queryText: tabState.activeTab?.queryText ?? tab.queryText,
                 isLoading: tab.isLoading,
+                onExport: canExportResult ? openResultExport : nil,
                 onClear: {
                     queryText = ""
                     if let activeId = tabState.activeTabId {
@@ -206,6 +209,10 @@ struct QueryWorkspaceView: View {
         } message: {
             Text("This query contains a potentially destructive statement (DROP, TRUNCATE, DELETE or UPDATE without WHERE). You are connected to a PRODUCTION database.\n\nAre you sure you want to execute this?")
         }
+        .focusedSceneValue(\.exportQueryResults, canExportResult ? openResultExport : nil)
+        .sheet(item: $exportResult) { result in
+            ResultExportView(result: result, tableName: exportTableName)
+        }
         .sheet(isPresented: $isShowingCommitReviewSheet) {
             let activeChanges = tabState.activeTab?.stagedChanges
             CommitReviewSheetView(
@@ -223,6 +230,24 @@ struct QueryWorkspaceView: View {
             )
             .id(pendingCommitSQL + "_\(activeChanges?.count ?? 0)")
         }
+    }
+
+    private var visibleResult: QueryResult? {
+        let currentTab = tabState.activeTab ?? tab
+        if let selectedPinnedResultId {
+            return currentTab.retainedResults.first { $0.id == selectedPinnedResultId }
+        }
+        return currentTab.result
+    }
+
+    private var canExportResult: Bool {
+        !(tabState.activeTab ?? tab).isLoading && visibleResult?.hasRows == true
+    }
+
+    private func openResultExport() {
+        guard canExportResult, let result = visibleResult else { return }
+        exportTableName = selectedPinnedResultId == nil ? (tabState.activeTab ?? tab).tableName : nil
+        exportResult = result
     }
 
     private var outputTabs: some View {
@@ -256,6 +281,7 @@ struct QueryWorkspaceView: View {
                         },
                         onCloseOthers: { closeOtherOutputs(keeping: result.id) },
                         canCloseOthers: currentTab.retainedResults.contains { $0.id != result.id && !currentTab.pinnedResultIds.contains($0.id) } || (currentTab.result != nil && !currentTab.isLoading)
+
                     )
                 }
                 if let result = currentTab.result {
@@ -283,6 +309,7 @@ struct QueryWorkspaceView: View {
                         onCloseOthers: { closeOtherOutputs(keeping: nil) },
                         canClose: !currentTab.isLoading,
                         canCloseOthers: currentTab.retainedResults.contains { !currentTab.pinnedResultIds.contains($0.id) }
+
                     )
                 }
             }

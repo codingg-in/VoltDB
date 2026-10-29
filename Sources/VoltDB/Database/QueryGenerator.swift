@@ -89,7 +89,7 @@ struct QueryGenerator {
         var lines: [String] = []
         if includeHeader {
             let header = columns.map { col in
-                if col.contains(",") || col.contains("\"") || col.contains("\n") {
+                if col.contains(",") || col.contains("\"") || col.contains("\n") || col.contains("\r") {
                     return "\"\(col.replacingOccurrences(of: "\"", with: "\"\""))\""
                 }
                 return col
