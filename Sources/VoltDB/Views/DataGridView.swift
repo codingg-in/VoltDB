@@ -19,14 +19,18 @@ struct DataGridView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
-    
+
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = GridScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+        scrollView.scrollerStyle = .overlay
+        scrollView.clipsToBounds = true
+        scrollView.contentView.clipsToBounds = true
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
         
-        let tableView = EditableDataGridView()
+        let tableView = EditableDataGridView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+        tableView.clipsToBounds = true
         tableView.delegate = context.coordinator
         tableView.dataSource = context.coordinator
         tableView.rowHeight = max(CGFloat(preferences.data.rowHeight), ceil(AppTheme.outputNSFont.ascender - AppTheme.outputNSFont.descender) + 8)
@@ -38,7 +42,7 @@ struct DataGridView: NSViewRepresentable {
         tableView.allowsColumnResizing = true
         tableView.columnAutoresizingStyle = .noColumnAutoresizing
         
-        let headerView = EditableTableHeaderView()
+        let headerView = EditableTableHeaderView(frame: NSRect(x: 0, y: 0, width: 640, height: 28))
         tableView.headerView = headerView
         
         tableView.onBlankAreaClicked = { [weak coordinator = context.coordinator] in
@@ -96,6 +100,8 @@ struct DataGridView: NSViewRepresentable {
         
         updateColumns(tableView, coordinator: context.coordinator)
         applyTheme(to: tableView, in: scrollView)
+        tableView.reloadData()
+        scrollView.needsLayout = true
         return scrollView
     }
     
@@ -190,6 +196,7 @@ struct DataGridView: NSViewRepresentable {
             }
         }
         applyTheme(to: tableView, in: scrollView)
+        scrollView.needsLayout = true
     }
     
     static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
@@ -364,6 +371,7 @@ struct DataGridView: NSViewRepresentable {
             
             if containerView == nil {
                 containerView = CustomHighlightCellView()
+                containerView?.clipsToBounds = true
                 containerView?.identifier = cellViewId
                 
                 let tf = GridCellTextField()
@@ -454,6 +462,7 @@ struct DataGridView: NSViewRepresentable {
             var rowView = tableView.makeView(withIdentifier: identifier, owner: self) as? CustomHighlightRowView
             if rowView == nil {
                 rowView = CustomHighlightRowView()
+                rowView?.clipsToBounds = true
                 rowView?.identifier = identifier
             }
             rowView?.isInsertedRow = parent.insertedRowIndices.contains(row)
@@ -605,6 +614,7 @@ struct DataGridView: NSViewRepresentable {
                 return ascending ? val1.localizedStandardCompare(val2) == .orderedAscending : val1.localizedStandardCompare(val2) == .orderedDescending
             }
             tableView?.reloadData()
+            tableView?.headerView?.needsDisplay = true
             updateVisibleCellSelections()
         }
         
@@ -613,6 +623,7 @@ struct DataGridView: NSViewRepresentable {
             tableView.sortDescriptors = []
             sortedRows = parent.rows
             tableView.reloadData()
+            tableView.headerView?.needsDisplay = true
             updateVisibleCellSelections()
         }
         
@@ -960,6 +971,25 @@ struct DataGridView: NSViewRepresentable {
     }
 }
 
+/// Keep the document frame independent of SwiftUI's initial zero-size proposal.
+/// AppKit owns the viewport; the table owns the full scrollable row area.
+final class GridScrollView: NSScrollView {
+    override func layout() {
+        super.layout()
+        guard let table = documentView as? NSTableView else { return }
+        let columnWidth = table.tableColumns.reduce(CGFloat.zero) { $0 + $1.width }
+        let rowHeight = CGFloat(table.numberOfRows) * (table.rowHeight + table.intercellSpacing.height)
+        let documentSize = NSSize(width: max(contentSize.width, columnWidth),
+                                  height: max(contentSize.height, rowHeight))
+        if table.frame.size != documentSize {
+            table.setFrameSize(documentSize)
+        }
+        if let header = table.headerView, header.frame.height <= 0 {
+            header.setFrameSize(NSSize(width: documentSize.width, height: 28))
+        }
+    }
+}
+
 // MARK: - Row Number Cell View (#)
 
 final class RowNumberCellView: NSTableCellView {
@@ -1055,7 +1085,7 @@ final class CustomHighlightRowView: NSTableRowView {
         } else {
             let row = (superview as? NSTableView)?.row(for: self) ?? 0
             NSColor(!WorkspacePreferences.shared.data.showAlternateRows || row.isMultiple(of: 2) ? AppTheme.backgroundPrimary : AppTheme.backgroundSecondary).setFill()
-            dirtyRect.fill()
+            dirtyRect.intersection(bounds).fill()
         }
     }
 }
@@ -1128,7 +1158,7 @@ final class CustomHighlightCellView: NSTableCellView {
 final class EditableTableHeaderView: NSTableHeaderView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor(AppTheme.backgroundTertiary).setFill()
-        dirtyRect.fill()
+        dirtyRect.intersection(bounds).fill()
         guard let tableView = tableView else { return }
         for (index, column) in tableView.tableColumns.enumerated() {
             let rect = headerRect(ofColumn: index)
@@ -1146,7 +1176,20 @@ final class EditableTableHeaderView: NSTableHeaderView {
                 .paragraphStyle: paragraph
             ])
             if isSorted, let sort = tableView.sortDescriptors.first {
-                column.headerCell.drawSortIndicator(withFrame: column.headerCell.sortIndicatorRect(forBounds: rect), in: self, ascending: sort.ascending, priority: 0)
+                // This header draws its own background and title, so draw the
+                // sort chevron explicitly rather than relying on header-cell state.
+                let centerX = rect.maxX - 12
+                let upward: CGFloat = isFlipped ? -1 : 1
+                let direction: CGFloat = sort.ascending ? upward : -upward
+                let chevron = NSBezierPath()
+                chevron.move(to: NSPoint(x: centerX - 3, y: rect.midY - direction * 1.5))
+                chevron.line(to: NSPoint(x: centerX, y: rect.midY + direction * 1.5))
+                chevron.line(to: NSPoint(x: centerX + 3, y: rect.midY - direction * 1.5))
+                chevron.lineWidth = 1.5
+                chevron.lineCapStyle = .round
+                chevron.lineJoinStyle = .round
+                NSColor(AppTheme.textPrimary).setStroke()
+                chevron.stroke()
             }
             if WorkspacePreferences.shared.data.showGridLines {
                 NSColor(AppTheme.border).withAlphaComponent(0.6).setFill()
@@ -1808,6 +1851,6 @@ final class EditableDataGridView: NSTableView {
 private final class GridHeaderCornerView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor(AppTheme.backgroundTertiary).setFill()
-        dirtyRect.fill()
+        dirtyRect.intersection(bounds).fill()
     }
 }

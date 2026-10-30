@@ -502,6 +502,7 @@ struct VoltDBApp: App {
 // MARK: - Notification Names
 
 extension Notification.Name {
+    static let fetchAllResult = Notification.Name("VoltDB.fetchAllResult")
     static let runQuery = Notification.Name("VoltDB.runQuery")
     static let runCurrentQuery = Notification.Name("VoltDB.runCurrentQuery")
     static let runAllQueries = Notification.Name("VoltDB.runAllQueries")

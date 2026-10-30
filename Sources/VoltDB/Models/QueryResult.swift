@@ -2,13 +2,17 @@ import Foundation
 
 /// Represents the result of executing a SQL query.
 struct QueryResult: Identifiable {
-    let id = UUID()
+    var id = UUID()
     let columns: [ColumnHeader]
     let rows: [[CellValue]]
     let affectedRows: Int
     let executionTime: TimeInterval
     let error: String?
     let queryType: QueryType
+
+    var isTruncated = false
+    var sourceSQL: String? = nil
+    var sourceDatabase: String? = nil
 
     /// A single column header in the result set.
     struct ColumnHeader: Identifiable, Hashable {

@@ -19,6 +19,7 @@ struct QueryWorkspaceView: View {
     @State private var pendingCommitSQL: String = ""
     @State private var selectedPinnedResultId: UUID? = nil
     @State private var exportResult: QueryResult?
+    @State private var fetchAllError: String?
     @State private var exportTableName: String?
     
     init(tab: EditorTab) {
@@ -122,11 +123,12 @@ struct QueryWorkspaceView: View {
                             isLoading: false,
                             isEditable: false
                         )
+                        .id(pinnedResult.id)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                     ResultsPanelView(
                         result: tabState.activeTab?.result ?? tab.result,
-                        isLoading: tabState.activeTab?.isLoading ?? tab.isLoading,
+                        isLoading: (tabState.activeTab?.isLoading ?? tab.isLoading) && !(tabState.activeTab?.isFetchingAll ?? false),
                         isEditable: true,
                         stagedChanges: tabState.activeTab?.stagedChanges.changes ?? tab.stagedChanges.changes,
                         insertedRowIndices: insertedRowIndices,
@@ -140,10 +142,19 @@ struct QueryWorkspaceView: View {
                         },
                         tableName: tabState.activeTab?.tableName
                     )
+                    .id((tabState.activeTab?.result ?? tab.result)?.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
             }
+        }
+        .alert("Fetch All Failed", isPresented: Binding(
+            get: { fetchAllError != nil },
+            set: { if !$0 { fetchAllError = nil } }
+        )) {
+            Button("OK", role: .cancel) { fetchAllError = nil }
+        } message: {
+            Text(fetchAllError ?? "")
         }
         .onAppear {
             queryText = tab.queryText
@@ -153,6 +164,15 @@ struct QueryWorkspaceView: View {
                     await schemaState.loadTables(for: initDB)
                 }
             }
+        }
+        .onChange(of: selectedPinnedResultId) { _, resultId in
+            tabState.selectedOutputResultId = resultId
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .fetchAllResult)) { notification in
+            guard tabState.activeTab?.id == tab.id,
+                  let resultId = notification.object as? UUID,
+                  let result = visibleResult, result.id == resultId else { return }
+            fetchAll(result)
         }
         .onReceive(NotificationCenter.default.publisher(for: .runQuery)) { notif in
             guard tabState.activeTab?.id == tab.id else { return }
@@ -455,7 +475,7 @@ struct QueryWorkspaceView: View {
                     outputTable = SQLStatementExtractor.extractTableName(from: statement)
                     outputTitle = outputTable ?? "Result \(index + 1)"
                     try Task.checkCancellation()
-                    let result = try await appState.dbManager.executeQuery(statement, database: targetDB)
+                    let result = try await appState.dbManager.executeQuery(statement, database: targetDB, rowLimit: QueryFetchLimit.configuredLimit)
                     tabState.appendQueryOutput(for: activeTab.id, result: result, title: outputTitle, tableName: outputTable)
                     self.insertedRowIndices.removeAll()
                     try Task.checkCancellation()
@@ -482,6 +502,46 @@ struct QueryWorkspaceView: View {
         tabState.setRunningTask(for: activeTab.id, task: task)
     }
     
+    private func fetchAll(_ result: QueryResult) {
+        guard let sql = result.sourceSQL, let activeTab = tabState.activeTab,
+              !activeTab.isLoading else { return }
+        guard activeTab.stagedChanges.count == 0 else {
+            fetchAllError = "Commit or discard pending edits before fetching all rows."
+            return
+        }
+        // Keep all outputs and pins intact while replacing just the selected result.
+        if let index = tabState.tabs.firstIndex(where: { $0.id == activeTab.id }) {
+            var updated = tabState.tabs[index]
+            updated.isFetchingAll = true
+            updated.isLoading = true
+            tabState.tabs[index] = updated
+        }
+        let task = Task { @MainActor in
+            defer {
+                if let index = tabState.tabs.firstIndex(where: { $0.id == activeTab.id }) {
+                    var updated = tabState.tabs[index]
+                    updated.isFetchingAll = false
+                    updated.isLoading = false
+                    tabState.tabs[index] = updated
+                }
+                tabState.clearRunningTask(for: activeTab.id)
+            }
+            do {
+                let full = try await appState.dbManager.executeQuery(sql, database: result.sourceDatabase)
+                try Task.checkCancellation()
+                if let error = full.error {
+                    fetchAllError = error
+                    return
+                }
+                tabState.replaceQueryOutput(for: activeTab.id, resultId: result.id, with: full)
+                if selectedPinnedResultId == result.id { selectedPinnedResultId = full.id }
+            } catch {
+                if !Task.isCancelled { fetchAllError = ErrorFormatter.format(error) }
+            }
+        }
+        tabState.setRunningTask(for: activeTab.id, task: task)
+    }
+
     // MARK: - Grid Editing and Staging
     
     private func addNewRow() {
@@ -513,7 +573,10 @@ struct QueryWorkspaceView: View {
             affectedRows: res.affectedRows,
             executionTime: res.executionTime,
             error: res.error,
-            queryType: res.queryType
+            queryType: res.queryType,
+            isTruncated: res.isTruncated,
+            sourceSQL: res.sourceSQL,
+            sourceDatabase: res.sourceDatabase
         )
         
         insertedRowIndices.insert(newRowIndex)
@@ -561,7 +624,10 @@ struct QueryWorkspaceView: View {
             affectedRows: res.affectedRows,
             executionTime: res.executionTime,
             error: res.error,
-            queryType: res.queryType
+            queryType: res.queryType,
+            isTruncated: res.isTruncated,
+            sourceSQL: res.sourceSQL,
+            sourceDatabase: res.sourceDatabase
         )
         tabState.setResult(for: activeId, result: updatedRes)
         

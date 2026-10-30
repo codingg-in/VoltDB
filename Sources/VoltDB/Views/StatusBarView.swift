@@ -1,6 +1,14 @@
 import SwiftUI
 
 struct StatusBarView: View {
+    private var displayedResult: QueryResult? {
+        if let selectedId = tabState.selectedOutputResultId,
+           let result = tabState.activeTab?.retainedResults.first(where: { $0.id == selectedId }) {
+            return result
+        }
+        return tabState.activeTab?.result
+    }
+
     @Environment(AppState.self) private var appState
     @Environment(TabState.self) private var tabState
     
@@ -18,10 +26,19 @@ struct StatusBarView: View {
     var body: some View {
         ZStack {
             // Center: Output row count
-            if let result = tabState.activeTab?.result {
-                Text("\(result.rows.count) \(result.rows.count == 1 ? "row" : "rows")")
-                    .foregroundColor(AppTheme.textPrimary)
-                    .font(.system(size: 11, weight: .semibold))
+            if let result = displayedResult {
+                HStack(spacing: 8) {
+                    Text("\(result.rows.count.formatted()) \(result.rows.count == 1 ? "row" : "rows")" + (result.isTruncated ? " (truncated)" : ""))
+                        .foregroundColor(AppTheme.textPrimary)
+                        .font(.system(size: 11, weight: .semibold))
+                    if result.isTruncated, tabState.activeTab?.type == .query {
+                        Button(tabState.activeTab?.isFetchingAll == true ? "Fetching…" : "Fetch All") {
+                            NotificationCenter.default.post(name: .fetchAllResult, object: result.id)
+                        }
+                            .buttonStyle(.link)
+                            .disabled(tabState.activeTab?.isLoading == true)
+                    }
+                }
             }
             
             // Left & Right content
@@ -38,7 +55,7 @@ struct StatusBarView: View {
                             .lineLimit(1)
                     }
                     
-                    if let result = tabState.activeTab?.result {
+                    if let result = displayedResult {
                         if !statusInfoText.isEmpty {
                             Text("•")
                                 .foregroundColor(AppTheme.textMuted)

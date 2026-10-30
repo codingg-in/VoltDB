@@ -18,6 +18,7 @@ struct EditorTab: Identifiable {
     var pinnedResultIds: Set<UUID> = []
     var resultTitles: [UUID: String] = [:]
     var isLoading: Bool
+    var isFetchingAll = false
     var stagedChanges: StagedChanges
     
     init(id: UUID = UUID(), title: String, type: TabType, queryText: String = "", database: String = "", tableName: String? = nil, result: QueryResult? = nil, isLoading: Bool = false, stagedChanges: StagedChanges = StagedChanges()) {
@@ -41,10 +42,12 @@ class TabState {
     var activeTabId: UUID? = nil {
         didSet {
             if activeTabId != oldValue {
+                selectedOutputResultId = nil
                 saveSession()
             }
         }
     }
+    var selectedOutputResultId: UUID? = nil
     var selectedRowIndex: Int? = nil
     private var queryCounter: Int = 1
     var currentConnectionId: UUID? = nil
@@ -212,6 +215,27 @@ class TabState {
         if let index = tabs.firstIndex(where: { $0.id == tabId }) {
             tabs[index].result = result
         }
+    }
+
+    /// Replace one output atomically, including all references to its identity.
+    func replaceQueryOutput(for tabId: UUID, resultId: UUID, with result: QueryResult) {
+        guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        var updated = tabs[index]
+        if updated.result?.id == resultId {
+            updated.result = result
+        } else if let outputIndex = updated.retainedResults.firstIndex(where: { $0.id == resultId }) {
+            updated.retainedResults[outputIndex] = result
+        } else {
+            return
+        }
+        if let title = updated.resultTitles.removeValue(forKey: resultId) {
+            updated.resultTitles[result.id] = title
+        }
+        if updated.pinnedResultIds.remove(resultId) != nil {
+            updated.pinnedResultIds.insert(result.id)
+        }
+        tabs[index] = updated
+        if selectedOutputResultId == resultId { selectedOutputResultId = result.id }
     }
 
     func beginQueryOutputs(for tabId: UUID) {

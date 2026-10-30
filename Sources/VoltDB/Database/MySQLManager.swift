@@ -707,7 +707,7 @@ actor MySQLManager {
         )
     }
     
-    func executeQuery(_ sql: String, database: String? = nil) async throws -> QueryResult {
+    func executeQuery(_ sql: String, database: String? = nil, rowLimit: Int? = nil) async throws -> QueryResult {
         guard let connection = self.connection else {
             throw NSError(domain: "MySQLManager", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not connected to database. Please connect first."])
         }
@@ -720,11 +720,13 @@ actor MySQLManager {
                 self.activeDatabase = db
             }
             
+            let cappedSQL = rowLimit.flatMap { QueryFetchLimit.limitedSQL(sql, limit: $0) }
+            let queryDatabase = self.activeDatabase
             var rows: [MySQLRow] = []
             var okPacket: MySQLProtocol.OK_Packet? = nil
             
             let command = EnhancedSimpleQueryCommand(
-                sql: sql,
+                sql: cappedSQL ?? sql,
                 onRow: { row in
                     rows.append(row)
                 },
@@ -744,8 +746,9 @@ actor MySQLManager {
                 columns.append(QueryResult.ColumnHeader(name: col.name, type: "", index: index))
             }
             
-            // Extract cell values
-            for row in rows {
+            // Fetch one extra row to distinguish an exact-sized result from truncation.
+            let truncated = cappedSQL != nil && rows.count > (rowLimit ?? Int.max)
+            for row in rows.prefix(truncated ? rowLimit! : rows.count) {
                 var cellRow: [QueryResult.CellValue] = []
                 for col in row.columnDefinitions {
                     if let data = row.column(col.name) {
@@ -757,9 +760,9 @@ actor MySQLManager {
                 resultRows.append(cellRow)
             }
             
-            let affected = okPacket != nil ? Int(okPacket!.affectedRows) : rows.count
+            let affected = okPacket != nil ? Int(okPacket!.affectedRows) : resultRows.count
             
-            return QueryResult(
+            var result = QueryResult(
                 columns: columns,
                 rows: resultRows,
                 affectedRows: affected,
@@ -767,6 +770,10 @@ actor MySQLManager {
                 error: nil,
                 queryType: QueryResult.QueryType(from: sql)
             )
+            result.isTruncated = truncated
+            result.sourceSQL = sql
+            result.sourceDatabase = queryDatabase.isEmpty ? database : queryDatabase
+            return result
         } catch {
             let executionTime = Date().timeIntervalSince(startTime)
             return QueryResult(
