@@ -339,6 +339,14 @@ struct VoltDBApp: App {
                 .keyboardShortcut("w", modifiers: .command)
             }
 
+            CommandGroup(after: .textEditing) {
+                Button("Find in Query…") {
+                    NotificationCenter.default.post(name: .editorFindAction, object: NSTextFinder.Action.showFindInterface)
+                }
+                .keyboardShortcut("f", modifiers: .command)
+
+            }
+
             CommandMenu("Query") {
                 Button("Run Current Query") {
                     NotificationCenter.default.post(name: .runCurrentQuery, object: nil)
@@ -503,6 +511,7 @@ struct VoltDBApp: App {
 
 extension Notification.Name {
     static let fetchAllResult = Notification.Name("VoltDB.fetchAllResult")
+    static let editorFindAction = Notification.Name("VoltDB.editorFindAction")
     static let runQuery = Notification.Name("VoltDB.runQuery")
     static let runCurrentQuery = Notification.Name("VoltDB.runCurrentQuery")
     static let runAllQueries = Notification.Name("VoltDB.runAllQueries")

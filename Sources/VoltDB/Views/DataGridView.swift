@@ -1448,6 +1448,9 @@ final class EditableDataGridView: NSTableView {
     }
     
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // AppKit also offers key equivalents to views outside the responder chain.
+        guard window?.firstResponder === self else { return false }
+
         let isCmd = event.modifierFlags.contains(.command)
         let isShift = event.modifierFlags.contains(.shift)
         let isOpt = event.modifierFlags.contains(.option)

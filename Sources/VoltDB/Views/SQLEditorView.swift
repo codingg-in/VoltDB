@@ -30,6 +30,8 @@ struct SQLEditorView: NSViewRepresentable {
         textView.isSelectable = true
         textView.isEditable = isEditable
         textView.allowsUndo = true
+        textView.usesFindBar = true
+        textView.isIncrementalSearchingEnabled = true
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
@@ -63,6 +65,13 @@ struct SQLEditorView: NSViewRepresentable {
         scrollView.contentView.postsBoundsChangedNotifications = true
 
         context.coordinator.textView = textView
+
+        NotificationCenter.default.addObserver(
+            context.coordinator,
+            selector: #selector(Coordinator.findInEditor(_:)),
+            name: .editorFindAction,
+            object: nil
+        )
 
         NotificationCenter.default.addObserver(
             context.coordinator,
@@ -655,6 +664,30 @@ struct SQLEditorView: NSViewRepresentable {
 
         @objc func windowDidResignKey() {
             suggestionController.hide()
+        }
+
+        @objc func findInEditor(_ notification: Notification) {
+            guard let textView,
+                  let window = textView.window,
+                  window.isKeyWindow,
+                  !textView.isHiddenOrHasHiddenAncestor,
+                  let action = notification.object as? NSTextFinder.Action else { return }
+            suggestionController.hide()
+            let previousResponder = window.firstResponder
+            let searchField = (previousResponder as? NSTextView).flatMap {
+                $0.isFieldEditor ? $0.delegate as? NSSearchField : nil
+            }
+            let searchSelection = (previousResponder as? NSTextView)?.selectedRange()
+            window.makeFirstResponder(textView)
+            let sender = NSMenuItem()
+            sender.tag = action.rawValue
+            textView.performFindPanelAction(sender)
+            if action == .nextMatch || action == .previousMatch, let searchField {
+                window.makeFirstResponder(searchField)
+                if let searchSelection {
+                    (searchField.currentEditor() as? NSTextView)?.setSelectedRange(searchSelection)
+                }
+            }
         }
 
         private func getCompletionContext(before cursor: Int, in string: NSString) -> (prefix: String?, partial: String, wordRange: NSRange)? {
