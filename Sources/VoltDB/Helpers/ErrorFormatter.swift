@@ -2,6 +2,32 @@ import Foundation
 import AppKit
 
 struct ErrorFormatter {
+    static let connectionLostMessage = "Connection closed.\n\nThe database connection was lost — often after a VPN or network change. Reconnect to continue."
+
+    static func isConnectionLost(_ message: String?) -> Bool {
+        guard let message, !message.isEmpty else { return false }
+        let text = message.lowercased()
+        // Ignore query/lock timeouts — those are not a dropped session.
+        if text.contains("lock wait timeout") || text.contains("query execution was interrupted") {
+            return false
+        }
+        return text.contains("connection closed")
+            || text.contains("not connected to database")
+            || text.contains("server has gone away")
+            || text.contains("lost connection")
+            || text.contains("broken pipe")
+            || text.contains("connection reset")
+            || text.contains("socket is not connected")
+            || text.contains("network is unreachable")
+            || text.contains("cannot connect to mysql")
+            || text.contains("connection was lost")
+            || (text.contains("connection") && (text.contains("timed out") || text.contains("timeout")))
+    }
+
+    static func isConnectionLost(_ error: Error) -> Bool {
+        isConnectionLost(error.localizedDescription) || isConnectionLost("\(error)")
+    }
+
     static func format(_ error: Error, host: String = "", port: Int = 3306) -> String {
         let ns = error as NSError
         if ns.domain == "VoltDB", let customMsg = ns.userInfo[NSLocalizedDescriptionKey] as? String {
@@ -13,7 +39,15 @@ struct ErrorFormatter {
         
         var message = ""
         
-        if raw.localizedCaseInsensitiveContains("Access denied") {
+        if isConnectionLost(error) && (
+            raw.localizedCaseInsensitiveContains("connection closed")
+            || raw.localizedCaseInsensitiveContains("server has gone away")
+            || raw.localizedCaseInsensitiveContains("lost connection")
+            || raw.localizedCaseInsensitiveContains("broken pipe")
+            || raw.localizedCaseInsensitiveContains("connection reset")
+        ) {
+            message = connectionLostMessage
+        } else if raw.localizedCaseInsensitiveContains("Access denied") {
             message = "Authentication Failed: Access denied for this username/password.\n\n• Verify your username and password are correct."
         } else if raw.localizedCaseInsensitiveContains("Unknown database") {
             message = "Database Not Found: The default database does not exist on this server.\n\n• Leave 'Default Database' empty to connect without selecting one."

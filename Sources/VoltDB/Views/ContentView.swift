@@ -93,7 +93,7 @@ struct ContentView: View {
                     ZStack {
                         AppTheme.backgroundPrimary
                         
-                        if appState.connectionStatus == .connecting {
+                        if appState.connectionStatus == .connecting && tabState.activeTab == nil {
                             VStack(spacing: 12) {
                                 ProgressView()
                                     .controlSize(.regular)
@@ -101,61 +101,8 @@ struct ContentView: View {
                                     .font(.subheadline)
                                     .foregroundColor(AppTheme.textSecondary)
                             }
-                        } else if case .error(let msg) = appState.connectionStatus {
-                            VStack(spacing: 16) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 32))
-                                    .foregroundColor(AppTheme.error)
-                                Text("Connection Error")
-                                    .font(.headline)
-                                    .foregroundColor(AppTheme.textPrimary)
-                                Text(msg)
-                                    .font(.caption)
-                                    .foregroundColor(AppTheme.textSecondary)
-                                    .multilineTextAlignment(.center)
-                                    .padding(.horizontal, 32)
-                                
-                                HStack(spacing: 12) {
-                                    if let activeConn = appState.activeConnection {
-                                        Button {
-                                            Task {
-                                                await appState.connect(config: activeConn)
-                                            }
-                                        } label: {
-                                            HStack(spacing: 6) {
-                                                Image(systemName: "arrow.clockwise")
-                                                    .font(.system(size: 11, weight: .bold))
-                                                Text("Retry Connection")
-                                                    .font(.system(size: 12, weight: .semibold))
-                                            }
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 7)
-                                            .background(AppTheme.accent)
-                                            .foregroundColor(.white)
-                                            .cornerRadius(6)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                    
-                                    Button {
-                                        openWindow(id: "launcher")
-                                    } label: {
-                                        HStack(spacing: 6) {
-                                            Image(systemName: "slider.horizontal.3")
-                                                .font(.system(size: 11))
-                                            Text("Open Connection Manager")
-                                                .font(.system(size: 12))
-                                        }
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 7)
-                                        .background(AppTheme.backgroundTertiary)
-                                        .foregroundColor(AppTheme.textPrimary)
-                                        .cornerRadius(6)
-                                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border.opacity(0.5), lineWidth: 1))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
+                        } else if case .error(let msg) = appState.connectionStatus, tabState.activeTab == nil {
+                            connectionErrorScreen(message: msg)
                         } else if let activeTab = tabState.activeTab {
                             if activeTab.type == .query {
                                 QueryWorkspaceView(tab: activeTab)
@@ -333,6 +280,63 @@ struct ContentView: View {
         }
     }
     
+    private func connectionErrorScreen(message: String) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 32))
+                .foregroundColor(AppTheme.error)
+            Text("Connection Error")
+                .font(.headline)
+                .foregroundColor(AppTheme.textPrimary)
+            Text(message)
+                .font(.caption)
+                .foregroundColor(AppTheme.textSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+
+            HStack(spacing: 12) {
+                if let activeConn = appState.activeConnection {
+                    Button {
+                        Task {
+                            await appState.connect(config: activeConn)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("Retry Connection")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(AppTheme.accent)
+                        .foregroundColor(.white)
+                        .cornerRadius(6)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    openWindow(id: "launcher")
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 11))
+                        Text("Open Connection Manager")
+                            .font(.system(size: 12))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(AppTheme.backgroundTertiary)
+                    .foregroundColor(AppTheme.textPrimary)
+                    .cornerRadius(6)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border.opacity(0.5), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
     private var isTargetWindowActive: Bool {
         guard let win = currentWindow else { return true }
         if win.isKeyWindow || win.isMainWindow { return true }

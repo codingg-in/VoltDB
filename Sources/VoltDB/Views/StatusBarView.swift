@@ -43,31 +43,61 @@ struct StatusBarView: View {
             
             // Left & Right content
             HStack {
-                // Left: Database info + Execution time
+                // Left: Database info + Execution time / connection state
                 HStack(spacing: 6) {
-                    if !statusInfoText.isEmpty {
+                    if case .error = appState.connectionStatus {
                         Circle()
-                            .fill(statusColor)
+                            .fill(AppTheme.error)
                             .frame(width: 7, height: 7)
-                        
-                        Text(statusInfoText)
+                        Text("Connection lost")
+                            .foregroundColor(AppTheme.error)
+                            .lineLimit(1)
+                        if appState.activeConnection != nil {
+                            Button {
+                                Task { await appState.reconnect() }
+                            } label: {
+                                Text("Reconnect")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(AppTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Reconnect to \(appState.activeConnection?.name ?? "database")")
+                        }
+                    } else if appState.connectionStatus == .connecting {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("Reconnecting…")
                             .foregroundColor(AppTheme.textSecondary)
                             .lineLimit(1)
-                    }
-                    
-                    if let result = displayedResult {
+                    } else {
                         if !statusInfoText.isEmpty {
-                            Text("•")
-                                .foregroundColor(AppTheme.textMuted)
+                            Circle()
+                                .fill(statusColor)
+                                .frame(width: 7, height: 7)
+
+                            Text(statusInfoText)
+                                .foregroundColor(AppTheme.textSecondary)
+                                .lineLimit(1)
                         }
-                        
-                        Text(String(format: "%.3fs", result.executionTime))
-                            .foregroundColor(AppTheme.textSecondary)
+
+                        if let result = displayedResult {
+                            if !statusInfoText.isEmpty {
+                                Text("•")
+                                    .foregroundColor(AppTheme.textMuted)
+                            }
+
+                            Text(String(format: "%.3fs", result.executionTime))
+                                .foregroundColor(AppTheme.textSecondary)
+                        }
                     }
                 }
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    openWindow(id: "launcher")
+                    if case .error = appState.connectionStatus {
+                        Task { await appState.reconnect() }
+                    } else {
+                        openWindow(id: "launcher")
+                    }
                 }
                 
                 Spacer()

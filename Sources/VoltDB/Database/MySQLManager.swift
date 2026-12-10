@@ -709,7 +709,14 @@ actor MySQLManager {
     
     func executeQuery(_ sql: String, database: String? = nil, rowLimit: Int? = nil) async throws -> QueryResult {
         guard let connection = self.connection else {
-            throw NSError(domain: "MySQLManager", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not connected to database. Please connect first."])
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .connectionLost, object: ErrorFormatter.connectionLostMessage)
+            }
+            throw NSError(
+                domain: "MySQLManager",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: ErrorFormatter.connectionLostMessage]
+            )
         }
         
         let startTime = Date()
@@ -776,6 +783,17 @@ actor MySQLManager {
             return result
         } catch {
             let executionTime = Date().timeIntervalSince(startTime)
+            if ErrorFormatter.isConnectionLost(error) {
+                await markConnectionLost()
+                return QueryResult(
+                    columns: [],
+                    rows: [],
+                    affectedRows: 0,
+                    executionTime: executionTime,
+                    error: ErrorFormatter.connectionLostMessage,
+                    queryType: QueryResult.QueryType(from: sql)
+                )
+            }
             return QueryResult(
                 columns: [],
                 rows: [],
@@ -784,6 +802,21 @@ actor MySQLManager {
                 error: error.localizedDescription,
                 queryType: QueryResult.QueryType(from: sql)
             )
+        }
+    }
+
+    /// Drop a dead socket without tearing down SSH tunnel state used for reconnect.
+    private func markConnectionLost() async {
+        if let conn = self.connection {
+            self.connection = nil
+            self.connectionThreadId = nil
+            _ = try? await conn.close().get()
+        } else {
+            self.connection = nil
+            self.connectionThreadId = nil
+        }
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .connectionLost, object: ErrorFormatter.connectionLostMessage)
         }
     }
     

@@ -95,21 +95,44 @@ struct TableDataView: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 32)
                     
-                    Button {
-                        loadData()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.clockwise")
-                            Text("Retry")
+                    if ErrorFormatter.isConnectionLost(error) {
+                        Button {
+                            Task {
+                                if await appState.reconnect() {
+                                    loadData()
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                Text("Reconnect & Retry")
+                            }
+                            .font(.caption.bold())
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.accent)
+                            .cornerRadius(6)
                         }
-                        .font(.caption.bold())
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(AppTheme.accent)
-                        .cornerRadius(6)
+                        .buttonStyle(.plain)
+                        .disabled(appState.activeConnection == nil)
+                    } else {
+                        Button {
+                            loadData()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.clockwise")
+                                Text("Retry")
+                            }
+                            .font(.caption.bold())
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.accent)
+                            .cornerRadius(6)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
                 Spacer()
             } else if let res = result, res.hasRows {
@@ -460,17 +483,24 @@ struct TableDataView: View {
                 let (count, data) = try await (countTask, dataTask)
                 
                 await MainActor.run {
-                    self.totalRows = count
-                    self.result = data
-                    self.isLoading = false
-                    
-                    if let activeId = tabState.activeTabId {
-                        tabState.setResult(for: activeId, result: data)
+                    if let err = data.error, !err.isEmpty {
+                        self.errorMessage = err
+                        self.result = nil
+                        self.isLoading = false
+                    } else {
+                        self.totalRows = count
+                        self.result = data
+                        self.isLoading = false
+
+                        if let activeId = tabState.activeTabId {
+                            tabState.setResult(for: activeId, result: data)
+                        }
                     }
                 }
             } catch {
                 await MainActor.run {
                     self.errorMessage = ErrorFormatter.format(error)
+                    self.result = nil
                     self.isLoading = false
                 }
             }

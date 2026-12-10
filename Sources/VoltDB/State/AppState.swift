@@ -180,6 +180,26 @@ class AppState {
             }
         }
     }
+
+    /// Mark the live session as lost without clearing the active connection config,
+    /// so the user can reconnect to the same target.
+    @MainActor
+    func markConnectionLost(_ message: String = ErrorFormatter.connectionLostMessage) {
+        guard connectionStatus == .connected || connectionStatus == .connecting else { return }
+        connectionStatus = .error(message)
+        serverVersion = ""
+    }
+
+    /// Force-reconnect the current workspace connection (e.g. after VPN drop).
+    @discardableResult
+    func reconnect() async -> Bool {
+        guard let config = activeConnection else { return false }
+        await connect(config: config)
+        return await MainActor.run {
+            if case .connected = self.connectionStatus { return true }
+            return false
+        }
+    }
     
     func disconnect() async {
         await dbManager.disconnect()

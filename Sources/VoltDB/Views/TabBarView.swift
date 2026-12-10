@@ -231,7 +231,7 @@ struct TabBarView: View {
                         .font(.system(size: 10, weight: .medium))
                         .foregroundColor(databasePillColor)
                         .lineLimit(1)
-                        .frame(maxWidth: 85, alignment: .leading)
+                        .frame(maxWidth: 100, alignment: .leading)
                 }
                 
                 // SSL Indicator
@@ -250,10 +250,26 @@ struct TabBarView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(
-                        activePillBorderColor,
+                        {
+                            if case .error = appState.connectionStatus {
+                                return AppTheme.error.opacity(0.55)
+                            }
+                            return activePillBorderColor
+                        }(),
                         lineWidth: 1
                     )
             )
+            .help({
+                if case .error = appState.connectionStatus {
+                    return "Connection lost — click to reconnect"
+                }
+                return "Active connection"
+            }())
+            .onTapGesture {
+                if case .error = appState.connectionStatus {
+                    Task { await appState.reconnect() }
+                }
+            }
             
             // Right Side Actions: [ Search | + New Tab | Right Panel ]
             HStack(spacing: 4) {
@@ -387,9 +403,9 @@ struct TabBarView: View {
         case .connected:
             return currentDatabaseDisplayName
         case .connecting:
-            return "Connecting..."
+            return "Connecting…"
         case .error:
-            return "Error"
+            return "Reconnect"
         case .disconnected:
             return "Disconnected"
         }

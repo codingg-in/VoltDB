@@ -232,6 +232,21 @@ struct WindowRootView: View {
                     }
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .connectionLost)) { note in
+                let message = (note.object as? String) ?? ErrorFormatter.connectionLostMessage
+                appState.markConnectionLost(message)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .reconnectActiveConnection)) { note in
+                let shouldRetryQuery = (note.object as? Bool) ?? false
+                Task {
+                    let ok = await appState.reconnect()
+                    if ok && shouldRetryQuery {
+                        await MainActor.run {
+                            NotificationCenter.default.post(name: .runQuery, object: nil)
+                        }
+                    }
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .groupColorsChanged)) { _ in
                 appState.loadGroupColors()
                 appState.loadCustomGroups()
@@ -264,14 +279,13 @@ struct WindowRootView: View {
             }
         }
         
+        if appState.connectionStatus == .connecting { return }
         if !force {
-            guard appState.connectionStatus != .connected && appState.connectionStatus != .connecting else { return }
-        } else {
-            if appState.connectionStatus == .connecting { return }
-            if appState.connectionStatus == .connected && appState.activeConnection?.id == targetId { return }
+            guard appState.connectionStatus != .connected else { return }
         }
         
-        guard let config = appState.savedConnections.first(where: { $0.id == targetId }) else { return }
+        guard let config = appState.savedConnections.first(where: { $0.id == targetId })
+                ?? appState.activeConnection.flatMap({ $0.id == targetId ? $0 : nil }) else { return }
         
         await appState.connect(config: config)
         await MainActor.run {
@@ -528,6 +542,8 @@ extension Notification.Name {
     static let toggleRightPanel = Notification.Name("VoltDB.toggleRightPanel")
     static let disconnectWorkspace = Notification.Name("VoltDB.disconnectWorkspace")
     static let connectToWorkspace = Notification.Name("VoltDB.connectToWorkspace")
+    static let connectionLost = Notification.Name("VoltDB.connectionLost")
+    static let reconnectActiveConnection = Notification.Name("VoltDB.reconnectActiveConnection")
     static let stopQuery = Notification.Name("VoltDB.stopQuery")
     static let addNewRow = Notification.Name("VoltDB.addNewRow")
     static let saveConnection = Notification.Name("VoltDB.saveConnection")

@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct ResultsPanelView: View {
+    @Environment(AppState.self) private var appState
+
     var result: QueryResult?
     var isLoading: Bool
     var isEditable: Bool = true
@@ -11,6 +13,7 @@ struct ResultsPanelView: View {
     var tableName: String? = nil
 
     @State private var showingExport = false
+    @State private var isReconnecting = false
 
     var body: some View {
         ZStack {
@@ -57,21 +60,25 @@ struct ResultsPanelView: View {
                             .padding(.horizontal, 24)
                             .textSelection(.enabled)
 
-                        Button {
-                            NotificationCenter.default.post(name: .runQuery, object: nil)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "arrow.clockwise")
-                                Text("Retry Query (⌘↩)")
+                        if ErrorFormatter.isConnectionLost(result.error) {
+                            connectionLostActions
+                        } else {
+                            Button {
+                                NotificationCenter.default.post(name: .runQuery, object: nil)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.clockwise")
+                                    Text("Retry Query (⌘↩)")
+                                }
+                                .font(.subheadline.bold())
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background(AppTheme.accent)
+                                .foregroundColor(.white)
+                                .cornerRadius(6)
                             }
-                            .font(.subheadline.bold())
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(AppTheme.accent)
-                            .foregroundColor(.white)
-                            .cornerRadius(6)
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                     .padding(24)
                 } else if result.hasRows {
@@ -138,6 +145,65 @@ struct ResultsPanelView: View {
         .sheet(isPresented: $showingExport) {
             if let result {
                 ResultExportView(result: result, tableName: tableName)
+            }
+        }
+    }
+
+    private var connectionLostActions: some View {
+        HStack(spacing: 10) {
+            Button {
+                reconnect(retryQuery: false)
+            } label: {
+                HStack(spacing: 6) {
+                    if isReconnecting {
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.8)
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                    }
+                    Text(isReconnecting ? "Reconnecting…" : "Reconnect")
+                }
+                .font(.subheadline.bold())
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(AppTheme.accent)
+                .foregroundColor(.white)
+                .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+            .disabled(isReconnecting || appState.activeConnection == nil)
+
+            Button {
+                reconnect(retryQuery: true)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.clockwise")
+                    Text("Reconnect & Retry")
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(AppTheme.backgroundTertiary)
+                .foregroundColor(AppTheme.textPrimary)
+                .cornerRadius(6)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(AppTheme.border.opacity(0.5), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .disabled(isReconnecting || appState.activeConnection == nil)
+        }
+    }
+
+    private func reconnect(retryQuery: Bool) {
+        guard !isReconnecting else { return }
+        isReconnecting = true
+        Task {
+            let ok = await appState.reconnect()
+            await MainActor.run {
+                isReconnecting = false
+                if ok && retryQuery {
+                    NotificationCenter.default.post(name: .runQuery, object: nil)
+                }
             }
         }
     }
