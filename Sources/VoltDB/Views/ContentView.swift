@@ -103,13 +103,15 @@ struct ContentView: View {
                             }
                         } else if case .error(let msg) = appState.connectionStatus, tabState.activeTab == nil {
                             connectionErrorScreen(message: msg)
-                        } else if let activeTab = tabState.activeTab {
-                            if activeTab.type == .query {
-                                QueryWorkspaceView(tab: activeTab)
-                                    .id(activeTab.id)
-                            } else if activeTab.type == .tableView {
-                                TableViewerView(database: activeTab.database, tableName: activeTab.tableName ?? "")
-                                    .id(activeTab.id)
+                        } else if tabState.activeTab != nil || !tabState.tabs.isEmpty {
+                            ZStack {
+                                ForEach(tabState.tabs) { tab in
+                                    workspaceContent(for: tab)
+                                        .zIndex(tabState.activeTabId == tab.id ? 1 : 0)
+                                        .opacity(tabState.activeTabId == tab.id ? 1 : 0)
+                                        .allowsHitTesting(tabState.activeTabId == tab.id)
+                                        .accessibilityHidden(tabState.activeTabId != tab.id)
+                                }
                             }
                         } else {
                             VStack(spacing: 12) {
@@ -471,6 +473,16 @@ struct ContentView: View {
         }
     }
     
+    @ViewBuilder
+    private func workspaceContent(for tab: EditorTab) -> some View {
+        switch tab.type {
+        case .query:
+            QueryWorkspaceView(tab: tab)
+        case .tableView:
+            TableViewerView(database: tab.database, tableName: tab.tableName ?? "")
+        }
+    }
+
     private func ensureEditorTabReady() {
         tabState.restoreSession(for: appState.activeConnection?.id, defaultDatabase: appState.currentDatabase)
         if tabState.tabs.isEmpty {

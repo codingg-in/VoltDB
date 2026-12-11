@@ -20,17 +20,12 @@ struct DataGridView: NSViewRepresentable {
         Coordinator(self)
     }
 
-    func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = GridScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
-        scrollView.scrollerStyle = .overlay
-        scrollView.clipsToBounds = true
-        scrollView.contentView.clipsToBounds = true
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
-        scrollView.autohidesScrollers = true
-        
-        let tableView = EditableDataGridView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
-        tableView.clipsToBounds = true
+    func makeNSView(context: Context) -> GridContainerView {
+        let container = GridContainerView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+        let scrollView = container.scrollView
+        let tableView = container.tableView
+        let headerView = container.headerView
+
         tableView.delegate = context.coordinator
         tableView.dataSource = context.coordinator
         tableView.rowHeight = max(CGFloat(preferences.data.rowHeight), ceil(AppTheme.outputNSFont.ascender - AppTheme.outputNSFont.descender) + 8)
@@ -40,23 +35,35 @@ struct DataGridView: NSViewRepresentable {
         tableView.allowsColumnSelection = true
         tableView.allowsColumnReordering = true
         tableView.allowsColumnResizing = true
-        tableView.columnAutoresizingStyle = .noColumnAutoresizing
-        
-        let headerView = EditableTableHeaderView(frame: NSRect(x: 0, y: 0, width: 640, height: 28))
-        tableView.headerView = headerView
-        
+        tableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        tableView.intercellSpacing = NSSize(width: 0, height: 0)
+        if #available(macOS 11.0, *) {
+            tableView.style = .fullWidth
+        }
+
+        // Header lives OUTSIDE the scroll view — it can never cover row 1.
+        tableView.headerView = nil
+        headerView.tableView = tableView
+
         tableView.onBlankAreaClicked = { [weak coordinator = context.coordinator] in
             guard let coord = coordinator, coord.parent.isEditable else { return }
             NotificationCenter.default.post(name: .addNewRow, object: nil)
         }
-        
+
         context.coordinator.tableView = tableView
-        scrollView.documentView = tableView
-        
+        context.coordinator.scrollView = scrollView
+        context.coordinator.container = container
+
         tableView.doubleAction = #selector(Coordinator.doubleClickedCell)
         tableView.target = context.coordinator
-        
-        // Setup context menu
+
+        NotificationCenter.default.addObserver(
+            context.coordinator,
+            selector: #selector(Coordinator.scrollViewDidScroll(_:)),
+            name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView
+        )
+
         let menu = NSMenu()
         menu.addItem(NSMenuItem(title: "Copy", action: #selector(Coordinator.copySelection), keyEquivalent: "c"))
         menu.addItem(NSMenuItem(title: "Copy Cell Value", action: #selector(Coordinator.copyCell), keyEquivalent: ""))
@@ -70,7 +77,7 @@ struct DataGridView: NSViewRepresentable {
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "View in Details Panel", action: #selector(Coordinator.openDetailsPanel), keyEquivalent: "d"))
         menu.addItem(NSMenuItem.separator())
-        
+
         let copyAllCSVItem = NSMenuItem(title: "Copy All as CSV (with Headers)", action: #selector(Coordinator.copyAllCSV), keyEquivalent: "c")
         copyAllCSVItem.keyEquivalentModifierMask = [.command, .option]
         menu.addItem(copyAllCSVItem)
@@ -80,7 +87,7 @@ struct DataGridView: NSViewRepresentable {
         menu.addItem(copyAllJSONItem)
 
         menu.addItem(NSMenuItem(title: "Copy All as INSERT", action: #selector(Coordinator.copyAllInsert), keyEquivalent: ""))
-        
+
         if onExport != nil {
             menu.addItem(.separator())
             menu.addItem(NSMenuItem(title: "Export Results…", action: #selector(Coordinator.exportResults), keyEquivalent: ""))
@@ -89,23 +96,26 @@ struct DataGridView: NSViewRepresentable {
         for item in menu.items {
             item.target = context.coordinator
         }
-        
         tableView.menu = menu
-        
+
         context.coordinator.lastResultId = resultId
         context.coordinator.lastColumns = columns
         context.coordinator.lastRowCount = rows.count
         context.coordinator.lastStagedCount = stagedChanges.count
         context.coordinator.lastInsertedCount = insertedRowIndices.count
-        
+
         updateColumns(tableView, coordinator: context.coordinator)
-        applyTheme(to: tableView, in: scrollView)
+        applyTheme(to: container)
         tableView.reloadData()
-        scrollView.needsLayout = true
-        return scrollView
+        tableView.deselectAll(nil)
+        container.restoreScrollAnchor(for: resultId)
+        context.coordinator.restoreSelection(for: resultId, in: tableView)
+        return container
     }
-    
-    private func applyTheme(to tableView: NSTableView, in scrollView: NSScrollView) {
+
+    private func applyTheme(to container: GridContainerView) {
+        let tableView = container.tableView
+        let scrollView = container.scrollView
         let settings = preferences.data
         tableView.rowHeight = max(CGFloat(settings.rowHeight), ceil(AppTheme.outputNSFont.ascender - AppTheme.outputNSFont.descender) + 8)
         tableView.gridStyleMask = settings.showGridLines ? [.solidVerticalGridLineMask, .solidHorizontalGridLineMask] : []
@@ -116,20 +126,17 @@ struct DataGridView: NSViewRepresentable {
         scrollView.backgroundColor = background
         scrollView.contentView.backgroundColor = background
         scrollView.drawsBackground = true
-        if !(tableView.cornerView is GridHeaderCornerView) {
-            tableView.cornerView = GridHeaderCornerView()
-        }
-        tableView.cornerView?.needsDisplay = true
+        container.headerView.needsDisplay = true
         tableView.needsDisplay = true
-        tableView.headerView?.needsDisplay = true
         tableView.enumerateAvailableRowViews { rowView, _ in
             rowView.needsDisplay = true
         }
     }
 
-    func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        guard let tableView = scrollView.documentView as? NSTableView else { return }
-        
+    func updateNSView(_ container: GridContainerView, context: Context) {
+        let scrollView = container.scrollView
+        let tableView = container.tableView
+
         _ = themeState.themeMode
         _ = colorScheme
         let coordinator = context.coordinator
@@ -140,16 +147,25 @@ struct DataGridView: NSViewRepresentable {
         coordinator.lastOutputFont = font
         coordinator.parent = self
         coordinator.tableView = tableView
+        coordinator.scrollView = scrollView
+        coordinator.container = container
         if tableView.delegate !== coordinator { tableView.delegate = coordinator }
         if tableView.dataSource !== coordinator { tableView.dataSource = coordinator }
         if tableView.target !== coordinator { tableView.target = coordinator }
-        
+
         let isNewResult = resultId != nil && coordinator.lastResultId != resultId
         let columnsChanged = coordinator.lastColumns != columns
         let rowsCountChanged = coordinator.lastRowCount != rows.count
         let stagedChanged = coordinator.lastStagedCount != stagedChanges.count
         let insertedChanged = coordinator.lastInsertedCount != insertedRowIndices.count
-        
+
+        if isNewResult, let oldId = coordinator.lastResultId {
+            coordinator.saveScrollPosition(forResultId: oldId, from: scrollView)
+            coordinator.saveSelection(forResultId: oldId)
+        }
+
+        let shouldResetSelection = isNewResult || columnsChanged || rowsCountChanged
+
         if isNewResult || columnsChanged || rowsCountChanged || stagedChanged || insertedChanged {
             coordinator.lastResultId = resultId
             coordinator.lastColumns = columns
@@ -157,22 +173,34 @@ struct DataGridView: NSViewRepresentable {
             coordinator.lastStagedCount = stagedChanges.count
             coordinator.lastInsertedCount = insertedRowIndices.count
             coordinator.sortedRows = rows
-            coordinator.selectedCellRange = nil
-            coordinator.dragAnchorCell = nil
-            coordinator.selectionMode = .cell
-            
+            if shouldResetSelection {
+                coordinator.selectedCellRange = nil
+                coordinator.dragAnchorCell = nil
+                coordinator.selectionMode = .cell
+            }
+
             updateColumns(tableView, coordinator: coordinator)
             tableView.reloadData()
+            if shouldResetSelection {
+                tableView.deselectAll(nil)
+                tableView.selectColumnIndexes(IndexSet(), byExtendingSelection: false)
+            }
+            if isNewResult {
+                container.restoreScrollAnchor(for: resultId)
+            }
+            if shouldResetSelection {
+                coordinator.restoreSelection(for: resultId, in: tableView)
+            } else {
+                coordinator.updateVisibleCellSelections()
+            }
         } else if displayChanged {
             tableView.reloadData()
             coordinator.updateVisibleCellSelections()
         }
         if fontChanged {
             tableView.rowHeight = max(24, ceil(font.ascender - font.descender) + 8)
-            if let header = tableView.headerView {
-                header.frame.size.height = max(24, ceil(font.ascender - font.descender) + 10)
-                header.needsDisplay = true
-            }
+            container.headerHeight = max(28, ceil(font.ascender - font.descender) + 10)
+            container.headerView.needsDisplay = true
             if let numberColumn = tableView.tableColumns.first {
                 let digits = String(max(99, rows.count)) as NSString
                 let width = max(28, ceil(digits.size(withAttributes: [.font: font]).width) + 14)
@@ -195,14 +223,15 @@ struct DataGridView: NSViewRepresentable {
                 }
             }
         }
-        applyTheme(to: tableView, in: scrollView)
-        scrollView.needsLayout = true
+        applyTheme(to: container)
+        container.needsLayout = true
     }
-    
-    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
-        if let tableView = scrollView.documentView as? NSTableView {
-            tableView.window?.undoManager?.removeAllActions()
-        }
+
+    static func dismantleNSView(_ container: GridContainerView, coordinator: Coordinator) {
+        coordinator.saveScrollPosition(from: container.scrollView)
+        coordinator.saveSelection()
+        NotificationCenter.default.removeObserver(coordinator)
+        container.tableView.window?.undoManager?.removeAllActions()
     }
     
     private func updateColumns(_ tableView: NSTableView, coordinator: Coordinator) {
@@ -255,6 +284,12 @@ struct DataGridView: NSViewRepresentable {
             
             tableView.addTableColumn(column)
         }
+
+        tableView.enclosingScrollView?.needsLayout = true
+        if let container = tableView.enclosingScrollView?.superview as? GridContainerView {
+            container.headerView.needsDisplay = true
+            container.needsLayout = true
+        }
     }
     
     enum SelectionMode {
@@ -295,11 +330,14 @@ struct DataGridView: NSViewRepresentable {
         var lastDataPreferences: DataPreferences?
         var sortedRows: [[QueryResult.CellValue]] = []
         weak var tableView: NSTableView?
+        weak var scrollView: NSScrollView?
+        weak var container: GridContainerView?
         var lastResultId: UUID? = nil
         var lastColumns: [QueryResult.ColumnHeader] = []
         var lastRowCount: Int = -1
         var lastStagedCount: Int = -1
         var lastInsertedCount: Int = -1
+        private var isRestoringScroll = false
         
         // Selection tracking: supports 2D cell blocks across rows and columns
         var selectionMode: SelectionMode = .cell
@@ -309,6 +347,158 @@ struct DataGridView: NSViewRepresentable {
         init(_ parent: DataGridView) {
             self.parent = parent
             self.sortedRows = parent.rows
+        }
+
+        func saveScrollPosition(from scrollView: NSScrollView? = nil) {
+            saveScrollPosition(forResultId: parent.resultId ?? lastResultId, from: scrollView)
+        }
+
+        func saveScrollPosition(forResultId resultId: UUID?, from scrollView: NSScrollView? = nil) {
+            guard let resultId, !isRestoringScroll else { return }
+            let sv = scrollView ?? self.scrollView
+            guard let sv, let tableView else { return }
+            guard sv.bounds.width > 1, sv.bounds.height > 1, sv.contentSize.height > 1 else { return }
+
+            let rowCount = tableView.numberOfRows
+            let xOffset = max(0, sv.contentView.bounds.origin.x)
+            let maxX = max(0, (sv.documentView?.frame.width ?? 0) - sv.contentSize.width)
+            let pinnedToTrailing = maxX > 0 && xOffset >= maxX - 1.5
+
+            guard rowCount > 0 else {
+                WorkspaceScrollStore.shared.saveGrid(
+                    WorkspaceScrollStore.GridAnchor(
+                        firstVisibleRow: 0,
+                        xOffset: pinnedToTrailing ? maxX : xOffset,
+                        pinnedToBottom: false,
+                        pinnedToTrailing: pinnedToTrailing
+                    ),
+                    for: WorkspaceScrollStore.gridKey(resultId)
+                )
+                return
+            }
+
+            let visible = tableView.rows(in: tableView.visibleRect)
+            guard visible.location != NSNotFound, visible.length > 0 else { return }
+
+            let firstRow = max(0, min(visible.location, rowCount - 1))
+            let visibleEnd = visible.location + visible.length
+            let originY = sv.contentView.bounds.origin.y
+            let atTop = originY < max(1, tableView.rowHeight * 0.5)
+            let pinnedToBottom = !atTop && visibleEnd >= rowCount
+
+            WorkspaceScrollStore.shared.saveGrid(
+                WorkspaceScrollStore.GridAnchor(
+                    firstVisibleRow: atTop ? 0 : (pinnedToBottom ? max(0, rowCount - 1) : firstRow),
+                    xOffset: pinnedToTrailing ? maxX : xOffset,
+                    pinnedToBottom: pinnedToBottom,
+                    pinnedToTrailing: pinnedToTrailing
+                ),
+                for: WorkspaceScrollStore.gridKey(resultId)
+            )
+        }
+
+        @objc func scrollViewDidScroll(_ notification: Notification) {
+            guard !isRestoringScroll else { return }
+            container?.syncHeaderScroll()
+            saveScrollPosition()
+        }
+
+        func saveSelection(forResultId resultId: UUID? = nil) {
+            let id = resultId ?? parent.resultId ?? lastResultId
+            guard let id, let tableView else { return }
+            guard let captured = captureSelection(from: tableView) else { return }
+            WorkspaceScrollStore.shared.saveGridSelection(
+                captured,
+                for: WorkspaceScrollStore.gridSelectionKey(id)
+            )
+        }
+
+        func captureSelection(from tableView: NSTableView) -> WorkspaceScrollStore.GridSelection? {
+            switch selectionMode {
+            case .cell:
+                guard let range = selectedCellRange else { return nil }
+                return WorkspaceScrollStore.GridSelection(
+                    mode: 0,
+                    minRow: range.minRow,
+                    maxRow: range.maxRow,
+                    minCol: range.minCol,
+                    maxCol: range.maxCol
+                )
+            case .row:
+                let rows = tableView.selectedRowIndexes
+                guard !rows.isEmpty else { return nil }
+                let col = selectedCellRange?.minCol ?? 0
+                return WorkspaceScrollStore.GridSelection(
+                    mode: 1,
+                    minRow: rows.min() ?? 0,
+                    maxRow: rows.max() ?? 0,
+                    minCol: col,
+                    maxCol: col
+                )
+            case .column:
+                let tableCols = tableView.selectedColumnIndexes
+                guard !tableCols.isEmpty else { return nil }
+                let dataCols = tableCols.compactMap { index -> Int? in
+                    guard index < tableView.tableColumns.count else { return nil }
+                    let raw = tableView.tableColumns[index].identifier.rawValue
+                    guard raw != "_row_num_" else { return nil }
+                    return Int(raw)
+                }
+                guard let minCol = dataCols.min(), let maxCol = dataCols.max() else { return nil }
+                let lastRow = max(0, sortedRows.count - 1)
+                return WorkspaceScrollStore.GridSelection(
+                    mode: 2,
+                    minRow: 0,
+                    maxRow: lastRow,
+                    minCol: minCol,
+                    maxCol: maxCol
+                )
+            }
+        }
+
+        func restoreSelection(for resultId: UUID?, in tableView: NSTableView) {
+            guard let resultId,
+                  let saved = WorkspaceScrollStore.shared.loadGridSelection(
+                    WorkspaceScrollStore.gridSelectionKey(resultId)
+                  ) else { return }
+
+            let rowCount = sortedRows.count
+            let colCount = parent.columns.count
+            guard rowCount > 0, colCount > 0 else { return }
+
+            let minRow = min(max(saved.minRow, 0), rowCount - 1)
+            let maxRow = min(max(saved.maxRow, minRow), rowCount - 1)
+            let minCol = min(max(saved.minCol, 0), colCount - 1)
+            let maxCol = min(max(saved.maxCol, minCol), colCount - 1)
+
+            switch saved.mode {
+            case 1:
+                selectionMode = .row
+                selectedCellRange = nil
+                dragAnchorCell = nil
+                tableView.selectRowIndexes(IndexSet(integersIn: minRow...maxRow), byExtendingSelection: false)
+                tableView.selectColumnIndexes(IndexSet(), byExtendingSelection: false)
+            case 2:
+                selectionMode = .column
+                selectedCellRange = nil
+                dragAnchorCell = nil
+                var tableCols = IndexSet()
+                for dataCol in minCol...maxCol {
+                    let idx = tableView.column(withIdentifier: NSUserInterfaceItemIdentifier(String(dataCol)))
+                    if idx >= 0 { tableCols.insert(idx) }
+                }
+                tableView.selectColumnIndexes(tableCols, byExtendingSelection: false)
+                tableView.selectRowIndexes(IndexSet(), byExtendingSelection: false)
+            default:
+                selectionMode = .cell
+                selectedCellRange = CellRange(row1: minRow, col1: minCol, row2: maxRow, col2: maxCol)
+                dragAnchorCell = (row: minRow, column: minCol)
+                var rows = IndexSet()
+                for row in minRow...maxRow { rows.insert(row) }
+                tableView.selectRowIndexes(rows, byExtendingSelection: false)
+                tableView.selectColumnIndexes(IndexSet(), byExtendingSelection: false)
+            }
+            updateVisibleCellSelections()
         }
         
         func numberOfRows(in tableView: NSTableView) -> Int {
@@ -454,7 +644,7 @@ struct DataGridView: NSViewRepresentable {
                 }
             }
             
-            tableView.headerView?.needsDisplay = true
+            container?.headerView.needsDisplay = true
         }
         
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -614,7 +804,7 @@ struct DataGridView: NSViewRepresentable {
                 return ascending ? val1.localizedStandardCompare(val2) == .orderedAscending : val1.localizedStandardCompare(val2) == .orderedDescending
             }
             tableView?.reloadData()
-            tableView?.headerView?.needsDisplay = true
+            container?.headerView.needsDisplay = true
             updateVisibleCellSelections()
         }
         
@@ -623,7 +813,7 @@ struct DataGridView: NSViewRepresentable {
             tableView.sortDescriptors = []
             sortedRows = parent.rows
             tableView.reloadData()
-            tableView.headerView?.needsDisplay = true
+            container?.headerView.needsDisplay = true
             updateVisibleCellSelections()
         }
         
@@ -649,9 +839,66 @@ struct DataGridView: NSViewRepresentable {
                 }
             }
             updateVisibleCellSelections()
+            saveSelection()
         }
         
-        // MARK: - Row Selection Helper
+        // MARK: - Selection Copy Helpers
+        
+        private struct SelectionCopyPayload {
+            let columns: [String]
+            let rows: [[QueryResult.CellValue]]
+        }
+        
+        /// Columns/rows for the active selection. Cell ranges keep only the
+        /// selected columns; row selections include every column.
+        private func selectionCopyPayload() -> SelectionCopyPayload? {
+            if selectionMode == .cell, let range = selectedCellRange {
+                let colNames = (range.minCol...range.maxCol).compactMap { c in
+                    c < parent.columns.count ? parent.columns[c].name : nil
+                }
+                guard !colNames.isEmpty else { return nil }
+                var rowsData: [[QueryResult.CellValue]] = []
+                for r in range.minRow...range.maxRow {
+                    guard r < sortedRows.count else { continue }
+                    var cellVals: [QueryResult.CellValue] = []
+                    for c in range.minCol...range.maxCol {
+                        cellVals.append(c < sortedRows[r].count ? sortedRows[r][c] : .null)
+                    }
+                    rowsData.append(cellVals)
+                }
+                return SelectionCopyPayload(columns: colNames, rows: rowsData)
+            }
+            
+            if selectionMode == .column, let tableView = tableView {
+                let colPairs = tableView.selectedColumnIndexes.compactMap { colIdx -> (title: String, dataIdx: Int)? in
+                    guard colIdx < tableView.tableColumns.count else { return nil }
+                    let col = tableView.tableColumns[colIdx]
+                    guard let dataIdx = Int(col.identifier.rawValue), dataIdx < parent.columns.count else { return nil }
+                    return (col.title, dataIdx)
+                }
+                if !colPairs.isEmpty {
+                    let colNames = colPairs.map(\.title)
+                    let sourceRows: [[QueryResult.CellValue]]
+                    if !tableView.selectedRowIndexes.isEmpty && tableView.selectedRowIndexes.count < sortedRows.count {
+                        sourceRows = tableView.selectedRowIndexes.compactMap { idx in
+                            idx < sortedRows.count ? sortedRows[idx] : nil
+                        }
+                    } else {
+                        sourceRows = sortedRows
+                    }
+                    let filtered = sourceRows.map { row in
+                        colPairs.map { pair in
+                            pair.dataIdx < row.count ? row[pair.dataIdx] : .null
+                        }
+                    }
+                    return SelectionCopyPayload(columns: colNames, rows: filtered)
+                }
+            }
+            
+            let rows = getTargetRows()
+            guard !rows.isEmpty else { return nil }
+            return SelectionCopyPayload(columns: parent.columns.map(\.name), rows: rows)
+        }
         
         private func getTargetRows() -> [[QueryResult.CellValue]] {
             guard let tableView = tableView else { return [] }
@@ -687,90 +934,21 @@ struct DataGridView: NSViewRepresentable {
         }
         
         @objc func copySelection() {
-            guard let tableView = tableView else { return }
-            let pb = NSPasteboard.general
-            
-            // Case 1: Cell Selection Mode (1 cell or 2D block of N cells)
-            if selectionMode == .cell, let range = selectedCellRange {
-                if range.isSingleCell {
-                    let r = range.minRow
-                    let c = range.minCol
-                    if r < sortedRows.count && c < sortedRows[r].count {
-                        let val = sortedRows[r][c]
-                        let text = val.isNull ? "NULL" : val.description
-                        pb.clearContents()
-                        pb.setString(text, forType: .string)
-                        return
-                    }
-                } else {
-                    // Block of cells: export as JSON
-                    let colNames = (range.minCol...range.maxCol).compactMap { c in
-                        c < parent.columns.count ? parent.columns[c].name : nil
-                    }
-                    var rowsData: [[QueryResult.CellValue]] = []
-                    for r in range.minRow...range.maxRow {
-                        guard r < sortedRows.count else { continue }
-                        var cellVals: [QueryResult.CellValue] = []
-                        for c in range.minCol...range.maxCol {
-                            if c < sortedRows[r].count {
-                                cellVals.append(sortedRows[r][c])
-                            } else {
-                                cellVals.append(.null)
-                            }
-                        }
-                        rowsData.append(cellVals)
-                    }
-                    let jsonText: String
-                    if rowsData.count == 1 {
-                        jsonText = QueryGenerator.copyRowAsJSON(columns: colNames, row: rowsData[0])
-                    } else {
-                        jsonText = QueryGenerator.copyRowsAsJSON(columns: colNames, rows: rowsData)
-                    }
+            // Prefer the user's configured format for any multi-cell / row / column
+            // selection; a single cell always copies its plain value.
+            if selectionMode == .cell, let range = selectedCellRange, range.isSingleCell {
+                let r = range.minRow
+                let c = range.minCol
+                if r < sortedRows.count && c < sortedRows[r].count {
+                    let val = sortedRows[r][c]
+                    let text = val.isNull ? "NULL" : val.description
+                    let pb = NSPasteboard.general
                     pb.clearContents()
-                    pb.setString(jsonText, forType: .string)
+                    pb.setString(text, forType: .string)
                     return
                 }
             }
             
-            // Case 2: Column Selection Mode
-            if selectionMode == .column || (!tableView.selectedColumnIndexes.isEmpty && selectedCellRange == nil) {
-                let selectedTableCols = tableView.selectedColumnIndexes
-                let colPairs = selectedTableCols.compactMap { colIdx -> (title: String, dataIdx: Int)? in
-                    guard colIdx < tableView.tableColumns.count else { return nil }
-                    let col = tableView.tableColumns[colIdx]
-                    guard let dataIdx = Int(col.identifier.rawValue), dataIdx < parent.columns.count else { return nil }
-                    return (col.title, dataIdx)
-                }
-                if !colPairs.isEmpty {
-                    let colNames = colPairs.map { $0.title }
-                    let rowsToExport: [[QueryResult.CellValue]]
-                    if !tableView.selectedRowIndexes.isEmpty && tableView.selectedRowIndexes.count < sortedRows.count {
-                        rowsToExport = tableView.selectedRowIndexes.compactMap { idx in
-                            idx < sortedRows.count ? sortedRows[idx] : nil
-                        }
-                    } else {
-                        rowsToExport = sortedRows
-                    }
-                    
-                    let filteredRows = rowsToExport.map { row in
-                        colPairs.map { pair in
-                            pair.dataIdx < row.count ? row[pair.dataIdx] : .null
-                        }
-                    }
-                    
-                    let jsonText: String
-                    if filteredRows.count == 1 {
-                        jsonText = QueryGenerator.copyRowAsJSON(columns: colNames, row: filteredRows[0])
-                    } else {
-                        jsonText = QueryGenerator.copyRowsAsJSON(columns: colNames, rows: filteredRows)
-                    }
-                    pb.clearContents()
-                    pb.setString(jsonText, forType: .string)
-                    return
-                }
-            }
-            
-            // Row selections use the configured format; cell and column copies retain their behavior.
             switch WorkspacePreferences.shared.data.rowCopyFormat {
             case .json: copyRowsJSON()
             case .csv: copyRowCSV()
@@ -780,10 +958,9 @@ struct DataGridView: NSViewRepresentable {
         }
         
         private func copyRowsTSV() {
-            let targetRows = getTargetRows()
-            guard !targetRows.isEmpty else { return }
+            guard let payload = selectionCopyPayload(), !payload.rows.isEmpty else { return }
             
-            let lines = targetRows.map { row in
+            let lines = payload.rows.map { row in
                 row.map { $0.isNull ? "NULL" : $0.description }.joined(separator: "\t")
             }.joined(separator: "\n")
             
@@ -897,12 +1074,10 @@ struct DataGridView: NSViewRepresentable {
         }
         
         @objc func copyRowCSV() {
-            let rows = getTargetRows()
-            guard !rows.isEmpty else { return }
-            let cols = parent.columns.map { $0.name }
-            let csv = rows.count == 1
-                ? QueryGenerator.copyRowAsCSV(columns: cols, row: rows[0])
-                : QueryGenerator.copyRowsAsCSV(columns: cols, rows: rows, includeHeader: true)
+            guard let payload = selectionCopyPayload(), !payload.rows.isEmpty else { return }
+            let csv = payload.rows.count == 1 && payload.columns.count == 1
+                ? QueryGenerator.copyRowAsCSV(columns: payload.columns, row: payload.rows[0])
+                : QueryGenerator.copyRowsAsCSV(columns: payload.columns, rows: payload.rows, includeHeader: true)
             let pb = NSPasteboard.general
             pb.clearContents()
             pb.setString(csv, forType: .string)
@@ -913,25 +1088,21 @@ struct DataGridView: NSViewRepresentable {
         }
         
         private func copyRowsJSON() {
-            let rows = getTargetRows()
-            guard !rows.isEmpty else { return }
-            let cols = parent.columns.map { $0.name }
-            let json = rows.count == 1
-                ? QueryGenerator.copyRowAsJSON(columns: cols, row: rows[0])
-                : QueryGenerator.copyRowsAsJSON(columns: cols, rows: rows)
+            guard let payload = selectionCopyPayload(), !payload.rows.isEmpty else { return }
+            let json = payload.rows.count == 1
+                ? QueryGenerator.copyRowAsJSON(columns: payload.columns, row: payload.rows[0])
+                : QueryGenerator.copyRowsAsJSON(columns: payload.columns, rows: payload.rows)
             let pb = NSPasteboard.general
             pb.clearContents()
             pb.setString(json, forType: .string)
         }
         
         @objc func copyRowInsert() {
-            let rows = getTargetRows()
-            guard !rows.isEmpty else { return }
-            let cols = parent.columns.map { $0.name }
+            guard let payload = selectionCopyPayload(), !payload.rows.isEmpty else { return }
             let table = parent.tableName ?? "result_table"
-            let sql = rows.count == 1
-                ? QueryGenerator.copyRowAsInsert(table: table, database: "", columns: cols, row: rows[0])
-                : QueryGenerator.copyRowsAsInsert(table: table, database: "", columns: cols, rows: rows)
+            let sql = payload.rows.count == 1
+                ? QueryGenerator.copyRowAsInsert(table: table, database: "", columns: payload.columns, row: payload.rows[0])
+                : QueryGenerator.copyRowsAsInsert(table: table, database: "", columns: payload.columns, rows: payload.rows)
             let pb = NSPasteboard.general
             pb.clearContents()
             pb.setString(sql, forType: .string)
@@ -971,22 +1142,164 @@ struct DataGridView: NSViewRepresentable {
     }
 }
 
-/// Keep the document frame independent of SwiftUI's initial zero-size proposal.
-/// AppKit owns the viewport; the table owns the full scrollable row area.
-final class GridScrollView: NSScrollView {
+/// Hosts an external column header above a header-less table scroll view.
+/// Row 1 can never sit under the header because they are separate views.
+final class GridContainerView: NSView {
+    let headerClip = NSClipView()
+    let headerView = EditableTableHeaderView(frame: NSRect(x: 0, y: 0, width: 640, height: 28))
+    let scrollView = GridScrollView(frame: .zero)
+    let tableView = EditableDataGridView(frame: NSRect(x: 0, y: 0, width: 640, height: 240))
+    var headerHeight: CGFloat = 28
+    private var pendingAnchor: WorkspaceScrollStore.GridAnchor?
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+
+        headerClip.drawsBackground = true
+        headerClip.backgroundColor = NSColor(AppTheme.backgroundTertiary)
+        headerClip.documentView = headerView
+        addSubview(headerClip)
+
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.autoresizingMask = [.width, .height]
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsets()
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollView.documentView = tableView
+        scrollView.gridContainer = self
+        addSubview(scrollView)
+
+        tableView.clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
     override func layout() {
         super.layout()
+        let h = max(headerHeight, 28)
+        headerClip.frame = NSRect(x: 0, y: 0, width: bounds.width, height: h)
+        scrollView.frame = NSRect(x: 0, y: h, width: bounds.width, height: max(0, bounds.height - h))
+        scrollView.layoutDocumentIfNeeded()
+        syncHeaderWidth()
+        applyPendingAnchor()
+        syncHeaderScroll()
+    }
+
+    func syncHeaderWidth() {
+        let width = max(tableView.frame.width, bounds.width, 1)
+        if abs(headerView.frame.width - width) > 0.5 || abs(headerView.frame.height - headerHeight) > 0.5 {
+            headerView.frame = NSRect(x: 0, y: 0, width: width, height: max(headerHeight, 28))
+        }
+        headerView.needsDisplay = true
+    }
+
+    func syncHeaderScroll() {
+        let x = scrollView.contentView.bounds.origin.x
+        let origin = NSPoint(x: x, y: 0)
+        if abs(headerClip.bounds.origin.x - x) > 0.5 {
+            headerClip.scroll(to: origin)
+        }
+    }
+
+    func restoreScrollAnchor(for resultId: UUID?) {
+        guard let resultId,
+              let anchor = WorkspaceScrollStore.shared.loadGrid(WorkspaceScrollStore.gridKey(resultId)) else {
+            pendingAnchor = .top
+            needsLayout = true
+            return
+        }
+        pendingAnchor = anchor
+        needsLayout = true
+    }
+
+    private func applyPendingAnchor() {
+        guard let anchor = pendingAnchor else { return }
+
+        let rowCount = tableView.numberOfRows
+        // Wait for document layout before consuming a mid-table restore.
+        if rowCount > 0 && (tableView.frame.height <= 1 || scrollView.contentSize.height <= 1) {
+            return
+        }
+        pendingAnchor = nil
+
+        let maxX = max(0, tableView.frame.width - scrollView.contentSize.width)
+        let maxY = max(0, tableView.frame.height - scrollView.contentSize.height)
+
+        let x: CGFloat = anchor.pinnedToTrailing ? maxX : min(max(0, anchor.xOffset), maxX)
+        let y: CGFloat
+        if anchor.pinnedToBottom && rowCount > 0 {
+            y = maxY
+        } else if rowCount <= 0 || anchor.firstVisibleRow <= 0 {
+            y = 0
+        } else {
+            let row = min(max(0, anchor.firstVisibleRow), rowCount - 1)
+            y = min(max(0, tableView.rect(ofRow: row).minY), maxY)
+        }
+
+        scrollView.contentView.scroll(to: NSPoint(x: x, y: y))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        syncHeaderScroll()
+    }
+}
+
+/// Sizes the table document to its columns/rows and fills leftover width.
+final class GridScrollView: NSScrollView {
+    weak var gridContainer: GridContainerView?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        hasVerticalScroller = true
+        hasHorizontalScroller = true
+        autohidesScrollers = true
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+    }
+
+    override func layout() {
+        super.layout()
+        layoutDocumentIfNeeded()
+        gridContainer?.syncHeaderScroll()
+    }
+
+    func layoutDocumentIfNeeded() {
         guard let table = documentView as? NSTableView else { return }
-        let columnWidth = table.tableColumns.reduce(CGFloat.zero) { $0 + $1.width }
-        let rowHeight = CGFloat(table.numberOfRows) * (table.rowHeight + table.intercellSpacing.height)
-        let documentSize = NSSize(width: max(contentSize.width, columnWidth),
-                                  height: max(contentSize.height, rowHeight))
-        if table.frame.size != documentSize {
+        let spacing = table.intercellSpacing
+        let visibleColumns = table.tableColumns.filter { !$0.isHidden }
+
+        var columnsWidth = visibleColumns.reduce(CGFloat.zero) { $0 + $1.width }
+            + CGFloat(visibleColumns.count) * spacing.width
+        let viewport = contentSize
+
+        let widthSlack = viewport.width - columnsWidth
+        if widthSlack > 0.5,
+           let last = visibleColumns.last(where: { $0.identifier.rawValue != "_row_num_" }) {
+            let target = last.width + widthSlack
+            last.maxWidth = max(last.maxWidth, target)
+            last.width = target
+            columnsWidth = viewport.width
+        }
+
+        let rowsHeight = max(CGFloat(table.numberOfRows), 0) * (table.rowHeight + spacing.height)
+        let documentSize = NSSize(
+            width: max(viewport.width, ceil(columnsWidth)),
+            height: max(ceil(rowsHeight), 1)
+        )
+
+        if abs(table.frame.width - documentSize.width) > 0.5
+            || abs(table.frame.height - documentSize.height) > 0.5 {
             table.setFrameSize(documentSize)
         }
-        if let header = table.headerView, header.frame.height <= 0 {
-            header.setFrameSize(NSSize(width: documentSize.width, height: 28))
-        }
+        gridContainer?.syncHeaderWidth()
+        reflectScrolledClipView(contentView)
     }
 }
 
@@ -1456,23 +1769,17 @@ final class EditableDataGridView: NSTableView {
         let isOpt = event.modifierFlags.contains(.option)
         let isCtrl = event.modifierFlags.contains(.control)
         
-        if isCmd && !isOpt && !isCtrl {
+        if (isCmd || isCtrl) && !isOpt {
             if let chars = event.charactersIgnoringModifiers?.lowercased() {
-                if chars == "c" && !isShift {
+                if chars == "c" && !isShift && isCmd && !isCtrl {
                     coordinator?.copySelection()
                     return true
                 }
                 if chars == "a" && !isShift {
-                    let coord = coordinator
-                    coord?.selectionMode = .row
-                    coord?.selectedCellRange = nil
-                    coord?.dragAnchorCell = nil
-                    selectColumnIndexes(IndexSet(), byExtendingSelection: false)
-                    selectAll(nil)
-                    coord?.updateVisibleCellSelections()
+                    selectAllData()
                     return true
                 }
-                if chars == "z" && !isShift {
+                if chars == "z" && !isShift && isCmd && !isCtrl {
                     NotificationCenter.default.post(name: .rollbackChanges, object: nil)
                     return true
                 }
@@ -1496,6 +1803,100 @@ final class EditableDataGridView: NSTableView {
 
     @objc func copy(_ sender: Any?) {
         coordinator?.copySelection()
+    }
+
+    /// Select every data cell. Avoid NSTableView.selectAll(_:) — with column
+    /// selection enabled it highlights headers and leaves an awkward state
+    /// where the context menu / copy actions misbehave.
+    @objc override func selectAll(_ sender: Any?) {
+        selectAllData()
+    }
+
+    private func tableColumnIndex(forDataColumn dataCol: Int) -> Int? {
+        let idx = column(withIdentifier: NSUserInterfaceItemIdentifier(String(dataCol)))
+        return idx >= 0 ? idx : nil
+    }
+
+    /// Keeps arrow-key selection visible (vertical and horizontal) in the output grid.
+    func scrollActiveSelectionIntoView() {
+        guard let scrollView = enclosingScrollView else { return }
+
+        let rowSpan: ClosedRange<Int>?
+        let colSpan: ClosedRange<Int>?
+
+        if let coord = coordinator, let range = coord.selectedCellRange {
+            rowSpan = range.minRow...range.maxRow
+            colSpan = range.minCol...range.maxCol
+        } else if selectedRow >= 0, selectedRow < numberOfRows {
+            rowSpan = selectedRow...selectedRow
+            colSpan = nil
+        } else {
+            return
+        }
+
+        guard let rows = rowSpan else { return }
+
+        let stride = rowHeight + intercellSpacing.height
+        var target: NSRect?
+        for row in rows where row >= 0 && row < numberOfRows {
+            var rowRect = rect(ofRow: row)
+            if rowRect.height < stride {
+                rowRect.size.height = stride
+            }
+            if let cols = colSpan {
+                for dataCol in cols {
+                    guard let tableCol = tableColumnIndex(forDataColumn: dataCol) else { continue }
+                    let colFrame = rect(ofColumn: tableCol)
+                    let cellRect = NSRect(
+                        x: colFrame.minX,
+                        y: rowRect.minY,
+                        width: tableColumns[tableCol].width + intercellSpacing.width,
+                        height: rowRect.height
+                    )
+                    target = target.map { $0.union(cellRect) } ?? cellRect
+                }
+            } else {
+                target = target.map { $0.union(rowRect) } ?? rowRect
+            }
+        }
+
+        guard var visible = target else { return }
+        visible = visible.insetBy(dx: -6, dy: -intercellSpacing.height)
+
+        scrollView.contentView.scrollToVisible(visible)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        (scrollView as? GridScrollView)?.gridContainer?.syncHeaderScroll()
+    }
+
+    func selectAllData() {
+        guard let coord = coordinator else { return }
+        let rowCount = numberOfRows
+        let colCount = coord.parent.columns.count
+
+        // Never leave columns selected — that is what made only headers look active.
+        selectColumnIndexes(IndexSet(), byExtendingSelection: false)
+
+        guard rowCount > 0, colCount > 0 else {
+            coord.selectionMode = .row
+            coord.selectedCellRange = nil
+            coord.dragAnchorCell = nil
+            deselectAll(nil)
+            coord.updateVisibleCellSelections()
+            return
+        }
+
+        coord.selectionMode = .cell
+        coord.dragAnchorCell = (row: 0, column: 0)
+        coord.selectedCellRange = DataGridView.CellRange(
+            row1: 0,
+            col1: 0,
+            row2: rowCount - 1,
+            col2: colCount - 1
+        )
+        selectRowIndexes(IndexSet(integersIn: 0..<rowCount), byExtendingSelection: false)
+        selectColumnIndexes(IndexSet(), byExtendingSelection: false)
+        coord.updateVisibleCellSelections()
+        window?.makeFirstResponder(self)
     }
     
     @objc func undo(_ sender: Any?) {
@@ -1578,23 +1979,44 @@ final class EditableDataGridView: NSTableView {
         
         // 2. Clicked on a Data Cell -> CELL SELECTION
         if clickedRowIndex >= 0, let dataColIndex = Int(colId) {
-            if !isShift && !isCmd {
-                isDraggingDataCells = true
-                isDraggingRowNumbers = false
+            isDraggingRowNumbers = false
+            selectColumnIndexes(IndexSet(), byExtendingSelection: false)
+            
+            if isShift {
+                // Extend the rectangular cell selection from the anchor cell.
+                let anchor = coord?.dragAnchorCell
+                    ?? coord?.selectedCellRange.map { (row: $0.minRow, column: $0.minCol) }
+                    ?? (row: clickedRowIndex, column: dataColIndex)
                 coord?.selectionMode = .cell
-                coord?.dragAnchorCell = (row: clickedRowIndex, column: dataColIndex)
-                coord?.selectedCellRange = DataGridView.CellRange(row1: clickedRowIndex, col1: dataColIndex, row2: clickedRowIndex, col2: dataColIndex)
-                
-                selectRowIndexes(IndexSet(integer: clickedRowIndex), byExtendingSelection: false)
-                selectColumnIndexes(IndexSet(), byExtendingSelection: false)
+                if coord?.dragAnchorCell == nil {
+                    coord?.dragAnchorCell = anchor
+                }
+                coord?.selectedCellRange = DataGridView.CellRange(
+                    row1: anchor.row,
+                    col1: anchor.column,
+                    row2: clickedRowIndex,
+                    col2: dataColIndex
+                )
+                let rowLower = min(anchor.row, clickedRowIndex)
+                let rowUpper = max(anchor.row, clickedRowIndex)
+                selectRowIndexes(IndexSet(integersIn: rowLower...rowUpper), byExtendingSelection: false)
                 coord?.updateVisibleCellSelections()
                 return
-            } else {
-                coord?.selectionMode = .row
-                coord?.selectedCellRange = nil
-                coord?.dragAnchorCell = nil
-                selectColumnIndexes(IndexSet(), byExtendingSelection: false)
             }
+            
+            // Plain / Cmd click starts a new single-cell selection (drag to expand).
+            isDraggingDataCells = true
+            coord?.selectionMode = .cell
+            coord?.dragAnchorCell = (row: clickedRowIndex, column: dataColIndex)
+            coord?.selectedCellRange = DataGridView.CellRange(
+                row1: clickedRowIndex,
+                col1: dataColIndex,
+                row2: clickedRowIndex,
+                col2: dataColIndex
+            )
+            selectRowIndexes(IndexSet(integer: clickedRowIndex), byExtendingSelection: false)
+            coord?.updateVisibleCellSelections()
+            return
         }
         
         super.mouseDown(with: event)
@@ -1653,14 +2075,17 @@ final class EditableDataGridView: NSTableView {
         let point = convert(event.locationInWindow, from: nil)
         let row = self.row(at: point)
         let col = self.column(at: point)
+
+        // Always prefer the grid context menu (Copy as TSV/CSV/…).
+        let gridMenu = self.menu
         
         guard row >= 0 && col >= 0 && col < tableColumns.count else {
-            return super.menu(for: event)
+            return gridMenu
         }
         
         let colId = tableColumns[col].identifier.rawValue
         guard let coord = coordinator else {
-            return super.menu(for: event)
+            return gridMenu
         }
         
         // 1. Right-clicked on row number column:
@@ -1672,25 +2097,27 @@ final class EditableDataGridView: NSTableView {
                 selectColumnIndexes(IndexSet(), byExtendingSelection: false)
                 coord.updateVisibleCellSelections()
             }
-            return super.menu(for: event)
+            return gridMenu
         }
         
-        guard let dataCol = Int(colId) else { return super.menu(for: event) }
+        guard let dataCol = Int(colId) else { return gridMenu }
         
         // 2. Preserve active selections when right-clicking inside them
         if coord.selectionMode == .cell, let range = coord.selectedCellRange, range.contains(row: row, col: dataCol) {
-            // Keep active cell block selection intact!
-            return super.menu(for: event)
+            return gridMenu
         }
         
         if coord.selectionMode == .row && selectedRowIndexes.contains(row) {
-            // Keep active row selection intact!
-            return super.menu(for: event)
+            return gridMenu
         }
         
         if coord.selectionMode == .column && selectedColumnIndexes.contains(col) {
-            // Keep active column selection intact!
-            return super.menu(for: event)
+            return gridMenu
+        }
+
+        // Full-grid select-all can leave every row selected; keep it intact.
+        if selectedRowIndexes.count == numberOfRows, numberOfRows > 0 {
+            return gridMenu
         }
         
         // 3. Right-clicked outside current selection -> select this cell
@@ -1701,31 +2128,27 @@ final class EditableDataGridView: NSTableView {
         selectColumnIndexes(IndexSet(), byExtendingSelection: false)
         coord.updateVisibleCellSelections()
         
-        return super.menu(for: event)
+        return gridMenu
     }
 
     override func keyDown(with event: NSEvent) {
         let coord = coordinator
         let isShift = event.modifierFlags.contains(.shift)
         let isCmd = event.modifierFlags.contains(.command)
+        let isCtrl = event.modifierFlags.contains(.control)
         
         // Cmd + C -> Smart Copy
-        if isCmd && !event.modifierFlags.contains(.option) && !event.modifierFlags.contains(.control) {
+        if isCmd && !event.modifierFlags.contains(.option) && !isCtrl {
             if let chars = event.charactersIgnoringModifiers?.lowercased(), chars == "c" {
                 coord?.copySelection()
                 return
             }
         }
         
-        // Cmd + A -> Select All Rows
-        if isCmd && !isShift && !event.modifierFlags.contains(.option) {
+        // Cmd/Ctrl + A -> Select All data cells
+        if (isCmd || isCtrl) && !isShift && !event.modifierFlags.contains(.option) {
             if let chars = event.charactersIgnoringModifiers?.lowercased(), chars == "a" {
-                coord?.selectionMode = .row
-                coord?.selectedCellRange = nil
-                coord?.dragAnchorCell = nil
-                selectColumnIndexes(IndexSet(), byExtendingSelection: false)
-                selectAll(nil)
-                coord?.updateVisibleCellSelections()
+                selectAllData()
                 return
             }
         }
@@ -1787,7 +2210,7 @@ final class EditableDataGridView: NSTableView {
                 }
                 coord.selectionMode = .cell
                 coord.updateVisibleCellSelections()
-                scrollRowToVisible(coord.selectedCellRange!.minRow)
+                scrollActiveSelectionIntoView()
                 return
             }
         }
@@ -1804,7 +2227,7 @@ final class EditableDataGridView: NSTableView {
                 }
                 coord.selectionMode = .cell
                 coord.updateVisibleCellSelections()
-                scrollRowToVisible(coord.selectedCellRange!.minRow)
+                scrollActiveSelectionIntoView()
                 return
             }
         }
@@ -1833,10 +2256,11 @@ final class EditableDataGridView: NSTableView {
             }
         }
         
+        let isVerticalArrow = event.keyCode == 125 || event.keyCode == 126
         super.keyDown(with: event)
         
         // If Up/Down arrow was pressed in cell mode, update selectedCellRange
-        if (event.keyCode == 125 || event.keyCode == 126) && coord?.selectionMode == .cell { // Down or Up
+        if isVerticalArrow && coord?.selectionMode == .cell { // Down or Up
             if let coord = coord, let range = coord.selectedCellRange, selectedRow >= 0 {
                 if isShift {
                     let anchor = coord.dragAnchorCell?.row ?? range.minRow
@@ -1847,6 +2271,10 @@ final class EditableDataGridView: NSTableView {
                 }
                 coord.updateVisibleCellSelections()
             }
+        }
+
+        if isVerticalArrow || event.keyCode == 123 || event.keyCode == 124 {
+            scrollActiveSelectionIntoView()
         }
     }
 }

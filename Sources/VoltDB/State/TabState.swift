@@ -17,6 +17,8 @@ struct EditorTab: Identifiable {
     var retainedResults: [QueryResult] = []
     var pinnedResultIds: Set<UUID> = []
     var resultTitles: [UUID: String] = [:]
+    /// Which output tab was last focused in this query workspace (`nil` = live result).
+    var selectedOutputResultId: UUID? = nil
     var isLoading: Bool
     var isFetchingAll = false
     var stagedChanges: StagedChanges
@@ -42,7 +44,14 @@ class TabState {
     var activeTabId: UUID? = nil {
         didSet {
             if activeTabId != oldValue {
-                selectedOutputResultId = nil
+                if let previousTabId = oldValue, Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        EditorScrollRegistry.shared.commit(for: previousTabId)
+                    }
+                }
+                selectedRowIndex = nil
+                // Mirror the newly active tab's remembered output selection.
+                selectedOutputResultId = tabs.first(where: { $0.id == activeTabId })?.selectedOutputResultId
                 saveSession()
             }
         }
@@ -242,6 +251,9 @@ class TabState {
         setLoading(for: tabId, loading: true)
         guard let index = tabs.firstIndex(where: { $0.id == tabId }) else { return }
         tabs[index].result = nil
+        // A fresh query replaces the editable result set, so pending grid edits
+        // against the previous output are no longer valid.
+        tabs[index].stagedChanges.clear()
     }
 
     func appendQueryOutput(for tabId: UUID, result: QueryResult, title: String, tableName: String?) {

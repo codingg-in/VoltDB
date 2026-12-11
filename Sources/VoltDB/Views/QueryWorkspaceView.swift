@@ -24,12 +24,23 @@ struct QueryWorkspaceView: View {
     
     init(tab: EditorTab) {
         self.tab = tab
+        // Restore the last focused output for this query tab immediately so the
+        // matching grid (and its scroll offset) mounts on first paint.
+        let remembered = tab.selectedOutputResultId
+        if let remembered, tab.retainedResults.contains(where: { $0.id == remembered }) {
+            _selectedPinnedResultId = State(initialValue: remembered)
+        } else {
+            _selectedPinnedResultId = State(initialValue: nil)
+        }
+    }
+
+    private var workspaceTab: EditorTab {
+        tabState.tabs.first(where: { $0.id == tab.id }) ?? tab
     }
     
     private var currentDB: String {
-        if let tabDB = tabState.activeTab?.database, !tabDB.isEmpty { return tabDB }
+        if !workspaceTab.database.isEmpty { return workspaceTab.database }
         if !appState.currentDatabase.isEmpty { return appState.currentDatabase }
-        if !tab.database.isEmpty { return tab.database }
         return ""
     }
     
@@ -43,14 +54,12 @@ struct QueryWorkspaceView: View {
             // Editor Toolbar with Run, Format, DB context, Explain, Clear
             EditorToolbarView(
                 currentDatabase: currentDB,
-                queryText: tabState.activeTab?.queryText ?? tab.queryText,
-                isLoading: tab.isLoading,
+                queryText: workspaceTab.queryText,
+                isLoading: workspaceTab.isLoading,
                 onExport: canExportResult ? openResultExport : nil,
                 onClear: {
                     queryText = ""
-                    if let activeId = tabState.activeTabId {
-                        tabState.updateQueryText(for: activeId, text: "")
-                    }
+                    tabState.updateQueryText(for: tab.id, text: "")
                 },
                 onExplain: { format in
                     explainActiveQuery(format: format)
@@ -64,14 +73,13 @@ struct QueryWorkspaceView: View {
                 VStack(spacing: 0) {
                     SQLEditorView(
                         text: Binding(
-                            get: { tabState.activeTab?.queryText ?? queryText },
+                            get: { workspaceTab.queryText },
                             set: { newText in
                                 queryText = newText
-                                if let activeId = tabState.activeTabId {
-                                    tabState.updateQueryText(for: activeId, text: newText)
-                                }
+                                tabState.updateQueryText(for: tab.id, text: newText)
                             }
                         ),
+                        scrollIdentity: tab.id,
                         tableNames: tables,
                         columnNames: cols,
                         columnsByTable: schemaState.columnsByTable,
@@ -117,33 +125,49 @@ struct QueryWorkspaceView: View {
                     
                     outputTabs
 
-                    if let pinnedResult = tabState.activeTab?.retainedResults.first(where: { $0.id == selectedPinnedResultId }) {
+                    ZStack {
+                        ForEach(workspaceTab.retainedResults) { result in
+                            ResultsPanelView(
+                                result: result,
+                                isLoading: false,
+                                isEditable: false,
+                                onRowSelect: { rowIndex in
+                                    if tabState.activeTabId == tab.id, selectedPinnedResultId == result.id {
+                                        tabState.selectedRowIndex = rowIndex
+                                    }
+                                },
+                                tableName: workspaceTab.resultTitles[result.id] ?? workspaceTab.tableName
+                            )
+                            .zIndex(selectedPinnedResultId == result.id ? 1 : 0)
+                            .opacity(selectedPinnedResultId == result.id ? 1 : 0)
+                            .allowsHitTesting(selectedPinnedResultId == result.id)
+                            .accessibilityHidden(selectedPinnedResultId != result.id)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+
                         ResultsPanelView(
-                            result: pinnedResult,
-                            isLoading: false,
-                            isEditable: false
+                            result: workspaceTab.result,
+                            isLoading: workspaceTab.isLoading && !workspaceTab.isFetchingAll,
+                            isEditable: true,
+                            stagedChanges: workspaceTab.stagedChanges.changes,
+                            insertedRowIndices: insertedRowIndices,
+                            onCellEdit: { row, col, newVal in
+                                if let res = workspaceTab.result {
+                                    handleCellEdit(row: row, col: col, newValue: newVal, res: res)
+                                }
+                            },
+                            onRowSelect: { rowIndex in
+                                if tabState.activeTabId == tab.id, selectedPinnedResultId == nil {
+                                    tabState.selectedRowIndex = rowIndex
+                                }
+                            },
+                            tableName: workspaceTab.tableName
                         )
-                        .id(pinnedResult.id)
+                        .zIndex(selectedPinnedResultId == nil ? 1 : 0)
+                        .opacity(selectedPinnedResultId == nil ? 1 : 0)
+                        .allowsHitTesting(selectedPinnedResultId == nil)
+                        .accessibilityHidden(selectedPinnedResultId != nil)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                    ResultsPanelView(
-                        result: tabState.activeTab?.result ?? tab.result,
-                        isLoading: (tabState.activeTab?.isLoading ?? tab.isLoading) && !(tabState.activeTab?.isFetchingAll ?? false),
-                        isEditable: true,
-                        stagedChanges: tabState.activeTab?.stagedChanges.changes ?? tab.stagedChanges.changes,
-                        insertedRowIndices: insertedRowIndices,
-                        onCellEdit: { row, col, newVal in
-                            if let res = tabState.activeTab?.result ?? tab.result {
-                                handleCellEdit(row: row, col: col, newValue: newVal, res: res)
-                            }
-                        },
-                        onRowSelect: { rowIndex in
-                            tabState.selectedRowIndex = rowIndex
-                        },
-                        tableName: tabState.activeTab?.tableName
-                    )
-                    .id((tabState.activeTab?.result ?? tab.result)?.id)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
             }
@@ -157,16 +181,19 @@ struct QueryWorkspaceView: View {
             Text(fetchAllError ?? "")
         }
         .onAppear {
-            queryText = tab.queryText
-            let initDB = currentDB
-            if !initDB.isEmpty {
-                Task {
-                    await schemaState.loadTables(for: initDB)
-                }
+            queryText = workspaceTab.queryText
+            if tabState.activeTabId == tab.id {
+                tabState.selectedOutputResultId = selectedPinnedResultId
+            }
+            restoreSchemaIfNeeded()
+        }
+        .onChange(of: tabState.activeTabId) { _, newId in
+            if newId == tab.id {
+                tabState.selectedOutputResultId = selectedPinnedResultId
             }
         }
         .onChange(of: selectedPinnedResultId) { _, resultId in
-            tabState.selectedOutputResultId = resultId
+            rememberSelectedOutput(resultId)
         }
         .onReceive(NotificationCenter.default.publisher(for: .fetchAllResult)) { notification in
             guard tabState.activeTab?.id == tab.id,
@@ -253,25 +280,24 @@ struct QueryWorkspaceView: View {
     }
 
     private var visibleResult: QueryResult? {
-        let currentTab = tabState.activeTab ?? tab
         if let selectedPinnedResultId {
-            return currentTab.retainedResults.first { $0.id == selectedPinnedResultId }
+            return workspaceTab.retainedResults.first { $0.id == selectedPinnedResultId }
         }
-        return currentTab.result
+        return workspaceTab.result
     }
 
     private var canExportResult: Bool {
-        !(tabState.activeTab ?? tab).isLoading && visibleResult?.hasRows == true
+        !workspaceTab.isLoading && visibleResult?.hasRows == true
     }
 
     private func openResultExport() {
         guard canExportResult, let result = visibleResult else { return }
-        exportTableName = selectedPinnedResultId == nil ? (tabState.activeTab ?? tab).tableName : nil
+        exportTableName = selectedPinnedResultId == nil ? workspaceTab.tableName : nil
         exportResult = result
     }
 
     private var outputTabs: some View {
-        let currentTab = tabState.activeTab ?? tab
+        let currentTab = workspaceTab
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
                 ForEach(Array(currentTab.retainedResults.enumerated()), id: \.element.id) { index, result in
@@ -360,6 +386,24 @@ struct QueryWorkspaceView: View {
     private func selectOutput(_ id: UUID?) {
         selectedPinnedResultId = id
         tabState.selectedRowIndex = nil
+        rememberSelectedOutput(id)
+    }
+
+    private func rememberSelectedOutput(_ id: UUID?) {
+        if let idx = tabState.tabs.firstIndex(where: { $0.id == tab.id }) {
+            tabState.tabs[idx].selectedOutputResultId = id
+        }
+        if tabState.activeTabId == tab.id {
+            tabState.selectedOutputResultId = id
+        }
+    }
+
+    private func restoreSchemaIfNeeded() {
+        let initDB = currentDB
+        guard !initDB.isEmpty else { return }
+        Task {
+            await schemaState.loadTables(for: initDB)
+        }
     }
     
     private func findEditorTextView() -> NSTextView? {

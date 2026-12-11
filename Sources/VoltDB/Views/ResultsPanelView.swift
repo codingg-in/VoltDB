@@ -112,6 +112,7 @@ struct ResultsPanelView: View {
                             resultId: result.id,
                             onExport: { showingExport = true }
                         )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 } else if result.queryType == .select {
                     VStack(spacing: 12) {

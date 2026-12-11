@@ -6,8 +6,32 @@ extension Notification.Name {
 }
 
 class KeyboardShortcutManager {
+    private static func isWorkspaceKeyWindow(_ keyWindow: NSWindow?) -> Bool {
+        guard let keyWindow else { return false }
+        if keyWindow.title == "VoltDB Connection Manager" || keyWindow.title == "VoltDB" {
+            return false
+        }
+        if !keyWindow.styleMask.contains(.resizable) && keyWindow.frame.width <= 850 {
+            return false
+        }
+        return true
+    }
+
     static func setupGlobalShortcuts() {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            // Ctrl+Tab / Ctrl+Shift+Tab — cycle query tabs (workspace only)
+            if event.keyCode == 48, event.modifierFlags.contains(.control), !event.modifierFlags.contains(.command) {
+                let keyWindow = NSApp.keyWindow ?? NSApp.mainWindow
+                if isWorkspaceKeyWindow(keyWindow) {
+                    if event.modifierFlags.contains(.shift) {
+                        NotificationCenter.default.post(name: .selectPreviousTab, object: nil)
+                    } else {
+                        NotificationCenter.default.post(name: .selectNextTab, object: nil)
+                    }
+                    return nil
+                }
+            }
+
             // Must have command key pressed
             if event.modifierFlags.contains(.command) {
                 if let characters = event.charactersIgnoringModifiers?.lowercased() {
@@ -23,29 +47,22 @@ class KeyboardShortcutManager {
                     // Cmd+W -> Close active tab in workspace (NEVER close workspace window)
                     if characters == "w" && !event.modifierFlags.contains(.shift) {
                         if let keyWindow = NSApp.keyWindow ?? NSApp.mainWindow {
-                            let isLauncher = keyWindow.title == "VoltDB Connection Manager" ||
-                                             keyWindow.title == "VoltDB" ||
-                                             (!keyWindow.styleMask.contains(.resizable) && keyWindow.frame.width <= 850)
-                            if isLauncher {
-                                keyWindow.close()
-                                return nil
-                            } else {
+                            if isWorkspaceKeyWindow(keyWindow) {
                                 NotificationCenter.default.post(name: .closeActiveTab, object: nil)
                                 return nil // Always consume event so AppKit NEVER closes the workspace window!
+                            } else {
+                                keyWindow.close()
+                                return nil
                             }
                         }
                     }
                     
                     // Cmd+T -> New Tab in Workspace
                     if characters == "t" && !event.modifierFlags.contains(.shift) {
-                        if let keyWindow = NSApp.keyWindow ?? NSApp.mainWindow {
-                            let isLauncher = keyWindow.title == "VoltDB Connection Manager" ||
-                                             keyWindow.title == "VoltDB" ||
-                                             (!keyWindow.styleMask.contains(.resizable) && keyWindow.frame.width <= 850)
-                            if !isLauncher {
-                                NotificationCenter.default.post(name: .newQueryTab, object: nil)
-                                return nil
-                            }
+                        let keyWindow = NSApp.keyWindow ?? NSApp.mainWindow
+                        if isWorkspaceKeyWindow(keyWindow) {
+                            NotificationCenter.default.post(name: .newQueryTab, object: nil)
+                            return nil
                         }
                     }
 

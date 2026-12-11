@@ -6,6 +6,8 @@ struct SQLEditorView: NSViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
     @State private var preferences = WorkspacePreferences.shared
     @Binding var text: String
+    /// Stable id used to remember scroll position across query-tab switches.
+    var scrollIdentity: UUID? = nil
     var tableNames: [String] = []
     var columnNames: [String] = []
     var columnsByTable: [String: [String]] = [:]
@@ -102,18 +104,21 @@ struct SQLEditorView: NSViewRepresentable {
         )
 
         textView.string = text
-        textView.setSelectedRange(NSRange(location: 0, length: 0))
         applyEditorPreferences(to: textView, in: scrollView, coordinator: context.coordinator)
         if !text.isEmpty {
             context.coordinator.highlightSyntax(in: textView.textStorage)
         }
+        context.coordinator.attach(scrollView: scrollView)
+        context.coordinator.restoreScrollPosition(in: scrollView)
 
         return scrollView
     }
 
     private func applyEditorPreferences(to textView: NSTextView, in scrollView: NSScrollView, coordinator: Coordinator) {
         let settings = preferences.editor
-        let horizontalLayoutChanged = scrollView.rulersVisible != settings.showLineNumbers || scrollView.hasHorizontalScroller == settings.wordWrap
+        let horizontalLayoutChanged =
+            (coordinator.lastShowLineNumbers != nil && coordinator.lastShowLineNumbers != settings.showLineNumbers)
+            || (coordinator.lastWordWrap != nil && coordinator.lastWordWrap != settings.wordWrap)
         textView.layoutManager?.showsInvisibleCharacters = settings.showInvisibleCharacters
         if scrollView.verticalRulerView == nil {
             let ruler = EditorLineNumberRuler(scrollView: scrollView, orientation: .verticalRuler)
@@ -159,10 +164,18 @@ struct SQLEditorView: NSViewRepresentable {
         if textView.frame.origin.x != 0 {
             textView.setFrameOrigin(NSPoint(x: 0, y: textView.frame.origin.y))
         }
-        if horizontalLayoutChanged || settings.wordWrap {
-            scrollView.contentView.scroll(to: NSPoint(x: -scrollView.contentView.contentInsets.left, y: scrollView.contentView.bounds.origin.y))
+        // Only reset X when the gutter/wrap mode actually changes. Doing this on
+        // every word-wrap update (or after restore) makes query text jump L→R
+        // when switching tabs — resting X with line numbers is -contentInsets.left.
+        if horizontalLayoutChanged {
+            let minX = -scrollView.contentView.contentInsets.left
+            scrollView.contentView.scroll(to: NSPoint(x: minX, y: scrollView.contentView.bounds.origin.y))
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
+        coordinator.lastShowLineNumbers = settings.showLineNumbers
+        coordinator.lastWordWrap = settings.wordWrap
+        coordinator.ensureEditorDocumentHeight(for: textView, in: scrollView)
+        coordinator.applyPendingScrollRestore(in: scrollView)
         scrollView.verticalRulerView?.needsDisplay = true
         textView.needsDisplay = true
     }
@@ -223,6 +236,8 @@ struct SQLEditorView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        coordinator.commitScrollBeforeTeardown(from: scrollView)
+        coordinator.detachFromRegistry()
         coordinator.suggestionController.hide()
         if let textView = scrollView.documentView as? NSTextView {
             textView.undoManager?.removeAllActions()
@@ -236,8 +251,151 @@ struct SQLEditorView: NSViewRepresentable {
         var lastThemeMode: ThemeMode?
         var lastColorScheme: ColorScheme?
         weak var textView: NSTextView?
+        weak var scrollView: NSScrollView?
         let suggestionController = SuggestionController()
         var lastAutomaticCompletion = true
+        private var isRestoringScroll = false
+        private var scrollRestoreAttempts = 0
+        var lastShowLineNumbers: Bool?
+        var lastWordWrap: Bool?
+        /// Last scroll origin we trust (ignores teardown snaps to y=0 on tab switch).
+        private var lastCommittedScrollOrigin: NSPoint?
+        private var pendingScrollRestore: NSPoint?
+
+        private var scrollKey: String? {
+            guard let id = parent.scrollIdentity else { return nil }
+            return WorkspaceScrollStore.editorKey(id)
+        }
+
+        func attach(scrollView: NSScrollView) {
+            self.scrollView = scrollView
+            guard let tabId = parent.scrollIdentity else { return }
+            EditorScrollRegistry.shared.register(tabId: tabId, scrollView: scrollView) { [weak self, weak scrollView] in
+                guard let self, let scrollView else { return }
+                self.commitScrollBeforeTeardown(from: scrollView)
+            }
+        }
+
+        func detachFromRegistry() {
+            guard let tabId = parent.scrollIdentity else { return }
+            EditorScrollRegistry.shared.unregister(tabId: tabId)
+        }
+
+        private func storedScrollOrigin(for key: String) -> NSPoint? {
+            WorkspaceScrollStore.shared.loadEditor(key)
+        }
+
+        private func shouldIgnoreNearTopSave(_ origin: NSPoint, key: String) -> Bool {
+            guard origin.y < 2 else { return false }
+            if let last = lastCommittedScrollOrigin, last.y > 24 { return true }
+            if let stored = storedScrollOrigin(for: key), stored.y > 24 { return true }
+            return false
+        }
+
+        func saveScrollPosition(from scrollView: NSScrollView) {
+            guard let key = scrollKey, !isRestoringScroll else { return }
+            guard scrollView.bounds.width > 40, scrollView.bounds.height > 40,
+                  scrollView.contentSize.height > 20 else { return }
+
+            let origin = scrollView.contentView.bounds.origin
+            if shouldIgnoreNearTopSave(origin, key: key) {
+                return
+            }
+
+            lastCommittedScrollOrigin = origin
+            WorkspaceScrollStore.shared.saveEditor(origin, for: key)
+        }
+
+        func commitScrollBeforeTeardown(from scrollView: NSScrollView) {
+            guard let key = scrollKey else { return }
+            var best = storedScrollOrigin(for: key) ?? .zero
+            if let last = lastCommittedScrollOrigin, last.y > best.y {
+                best = last
+            }
+            if scrollView.bounds.width > 40, scrollView.bounds.height > 40 {
+                let current = scrollView.contentView.bounds.origin
+                if current.y > best.y {
+                    best = current
+                }
+            }
+            if best.x != 0 || best.y != 0 {
+                lastCommittedScrollOrigin = best
+                WorkspaceScrollStore.shared.saveEditor(best, for: key)
+            }
+        }
+
+        func restoreScrollPosition(in scrollView: NSScrollView) {
+            guard let key = scrollKey,
+                  let saved = WorkspaceScrollStore.shared.loadEditor(key) else { return }
+            lastCommittedScrollOrigin = saved
+            pendingScrollRestore = saved
+            scrollRestoreAttempts = 0
+            scheduleScrollRestore(in: scrollView)
+        }
+
+        private func scheduleScrollRestore(in scrollView: NSScrollView) {
+            isRestoringScroll = true
+            applyPendingScrollRestore(in: scrollView)
+            if pendingScrollRestore == nil {
+                isRestoringScroll = false
+                return
+            }
+            scrollRestoreAttempts += 1
+            guard scrollRestoreAttempts < 16 else {
+                pendingScrollRestore = nil
+                isRestoringScroll = false
+                return
+            }
+            DispatchQueue.main.async { [weak self, weak scrollView] in
+                guard let self, let scrollView else { return }
+                self.scheduleScrollRestore(in: scrollView)
+            }
+        }
+
+        func ensureEditorDocumentHeight(for textView: NSTextView, in scrollView: NSScrollView) {
+            guard let layout = textView.layoutManager, let container = textView.textContainer else { return }
+            let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
+            layout.ensureLayout(forCharacterRange: fullRange)
+            let used = layout.usedRect(for: container)
+            let inset = textView.textContainerInset
+            let height = max(
+                used.maxY + inset.height * 2,
+                scrollView.contentSize.height + 1
+            )
+            if abs(textView.frame.height - height) > 0.5 {
+                textView.setFrameSize(NSSize(width: textView.frame.width, height: height))
+            }
+        }
+
+        func applyPendingScrollRestore(in scrollView: NSScrollView) {
+            guard let saved = pendingScrollRestore else { return }
+            guard scrollView.bounds.width > 40, scrollView.bounds.height > 40 else { return }
+            if let textView = scrollView.documentView as? NSTextView {
+                ensureEditorDocumentHeight(for: textView, in: scrollView)
+            }
+
+            let insets = scrollView.contentView.contentInsets
+            let minX = -insets.left
+            let minY = -insets.top
+            let docWidth = scrollView.documentView?.frame.width ?? 0
+            let docHeight = scrollView.documentView?.frame.height ?? 0
+            let maxX = max(minX, docWidth - scrollView.contentSize.width)
+            let maxY = max(minY, docHeight - scrollView.contentSize.height)
+
+            // Document not tall enough yet — keep pending for the next layout pass.
+            if saved.y > 24, maxY + 1 < saved.y {
+                return
+            }
+
+            let clamped = NSPoint(
+                x: min(max(minX, saved.x), maxX),
+                y: min(max(minY, saved.y), maxY)
+            )
+            scrollView.contentView.scroll(to: clamped)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            lastCommittedScrollOrigin = clamped
+            pendingScrollRestore = nil
+        }
 
         private let keywords = [
             // DQL & Clauses
@@ -660,6 +818,9 @@ struct SQLEditorView: NSViewRepresentable {
         @objc func scrollViewDidScroll(_ notification: Notification) {
             guard let clipView = notification.object as? NSClipView else { return }
             clipView.enclosingScrollView?.verticalRulerView?.needsDisplay = true
+            guard !isRestoringScroll,
+                  let scrollView = clipView.enclosingScrollView else { return }
+            saveScrollPosition(from: scrollView)
         }
 
         @objc func windowDidResignKey() {

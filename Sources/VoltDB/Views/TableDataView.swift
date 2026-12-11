@@ -151,6 +151,7 @@ struct TableDataView: View {
                     tableName: tableName,
                     resultId: res.id
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Spacer()
                 VStack(spacing: 12) {
